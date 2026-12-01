@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter
 
-from app.api.v1 import auth, chat, health, push, rooms, wishlist
+from app.api.v1 import ai, auth, chat, health, push, rooms, wishlist
 
 api_router = APIRouter()
 api_router.include_router(auth.router, tags=["auth"])
@@ -11,3 +11,4 @@ api_router.include_router(push.router, tags=["push"])
 api_router.include_router(rooms.router, tags=["rooms"])
 api_router.include_router(wishlist.router, tags=["wishlist"])
 api_router.include_router(chat.router, tags=["chat"])
+api_router.include_router(ai.router, tags=["ai"])

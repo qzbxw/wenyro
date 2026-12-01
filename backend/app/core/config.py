@@ -74,6 +74,21 @@ class Settings(BaseSettings):
         default="mailto:support@wenyro.com",
         description="VAPID 'sub' claim sent with every web push.",
     )
+    deepseek_api_key: SecretStr = Field(
+        default=SecretStr(""),
+        description=(
+            "DeepSeek API key; empty disables the AI Santa endpoints "
+            "(503 ai_disabled)."
+        ),
+    )
+    deepseek_base_url: str = Field(
+        default="https://api.deepseek.com",
+        description="OpenAI-compatible base URL for the DeepSeek client.",
+    )
+    deepseek_model: str = Field(
+        default="deepseek-flash",
+        description="DeepSeek chat model name.",
+    )
 
     @field_validator("jwt_secret")
     @classmethod
