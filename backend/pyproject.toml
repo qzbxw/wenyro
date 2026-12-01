@@ -21,6 +21,8 @@ dependencies = [
     "beautifulsoup4>=4.12",
     "python-multipart>=0.0.9",
     "aiogram>=3.34.0",
+    "pywebpush>=2.5.0",
+    "apscheduler>=3.11.3",
 ]
 
 [project.optional-dependencies]

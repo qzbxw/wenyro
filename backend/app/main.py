@@ -11,7 +11,7 @@ from app.bot.webhook import router as tg_webhook_router
 from app.core.config import get_settings
 from app.core.database import dispose_engine
 from app.core.redis import close_redis
-from app.services import storage
+from app.services import notifier, storage
 
 UPLOAD_LIMIT_SLACK_BYTES = 64 * 1024  # multipart boundary/part-header overhead
 
@@ -116,7 +116,11 @@ class UploadSizeLimitMiddleware:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    # Hourly paid-room reminders (Stage 09). Scheduled unconditionally:
+    # notify_user no-ops per leg when the bot/push/VAPID are not configured.
+    notifier.start_scheduler()
     yield
+    await notifier.stop_scheduler()
     await dispatcher.close_bot()
     await close_redis()
     await dispose_engine()

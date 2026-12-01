@@ -58,6 +58,22 @@ class Settings(BaseSettings):
     s3_bucket: str = ""
     s3_access_key: str = ""
     s3_secret_key: SecretStr = SecretStr("")
+    vapid_public_key: str = Field(
+        default="",
+        description=(
+            "Base64url VAPID public key. Empty string disables the Browser "
+            "Web Push leg of notify_user (GET /push/vapid-key returns '' and "
+            "the frontend shows the push-disabled state)."
+        ),
+    )
+    vapid_private_key: SecretStr = Field(
+        default=SecretStr(""),
+        description="Base64url VAPID private key; empty disables web push.",
+    )
+    vapid_subject: str = Field(
+        default="mailto:support@wenyro.com",
+        description="VAPID 'sub' claim sent with every web push.",
+    )
 
     @field_validator("jwt_secret")
     @classmethod
