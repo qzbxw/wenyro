@@ -14,9 +14,15 @@ Infrastructure (documented choice):
   real card), MyAssignment, ValidateDrawResponse, ConstraintResponse,
   MarkReadResponse, AiSuggestResponse envelope. Any UNMOCKED /api path is
   logged loudly — that would indicate frontend/API drift.
-- The chat WebSocket cannot be mocked with page.route: it fails silently and
-  the drawer retries quietly (owner rule), rendering purely from REST — this
-  is exactly the state the brief mandates for shot 05.
+- The chat WebSocket is mocked with `page.route_web_socket` (fix round 1,
+  review minor 3): a pure-mock socket accepts the upgrade and delivers the
+  backend's `{"type":"ready"}` subscription frame — exactly what chat.py
+  sends right after accept — so shot 05 captures the drawer in its NORMAL
+  connected state (enabled composer, no reconnect hint) instead of the
+  silent-retry state a dead socket produces. The brief's "WS errors must
+  silently retry and the drawer renders from REST" property is still the
+  component's tested behavior (e2e covers the real wire); the deliverable
+  screenshot shows the pristine product state.
 - chromium comes from the playwright cache (~/.cache/ms-playwright,
   chromium-1193); set PLAYWRIGHT_BROWSERS_PATH if yours lives elsewhere.
 
@@ -418,8 +424,10 @@ def run_shots(base_url: str) -> list[Path]:
         context.close()
 
         # 05 — drawn room: reveal ceremony -> GiftCard -> open the
-        # as_santa chat thread. WS fails silently; the drawer renders from
-        # the REST mocks.
+        # as_santa chat thread. The chat WS is a pure-mock socket that
+        # delivers the backend's ready frame, so the drawer sits in its
+        # NORMAL connected state (fix round 1: pristine deliverable shot,
+        # no reconnect hint); the content itself comes from the REST mocks.
         context, page = new_page(browser, 390, 844)
         context.route("**/api/**", make_api_handler(
             ROOM_DRAWN, chats=THREADS, messages=CHAT_MESSAGES, assignment=MY_ASSIGNMENT))
@@ -429,6 +437,13 @@ def run_shots(base_url: str) -> list[Path]:
                 status=200, content_type="image/png", body=solid_png((225, 29, 72))
             ),
         )
+
+        def mock_chat_socket(ws):
+            # chat.py sends {"type":"ready"} immediately after accept; the
+            # pure-mock route reproduces exactly that contract.
+            ws.send(json.dumps({"type": "ready"}))
+
+        page.route_web_socket("**/ws/chat/**", mock_chat_socket)
         page.goto(f"{base_url}/r/{MOCK_CODE}", wait_until="networkidle")
         page.wait_for_timeout(SETTLE_MS)
         page.get_by_role(
@@ -456,6 +471,12 @@ def run_shots(base_url: str) -> list[Path]:
             page.get_by_role("button", name="Мой Санта", exact=True),
             "05: thread switcher",
         )
+        # Pristine connected state (review minor 3): the mocked WS answered
+        # ready, so no reconnect/terminal hint may be anywhere in the DOM.
+        for hint in ("Чат переподключается", "Сессия чата закрыта"):
+            if page.get_by_text(hint).count() > 0:
+                raise SystemExit(f"visual gate: 05 reconnect hint visible ({hint})")
+        print("[verify] 05: no WS reconnect hint — pristine connected chat")
         # Geometry: the whole GiftCard must sit above the drawer panel so
         # both live in the same 390x844 frame.
         article_box = page.locator("article").bounding_box()

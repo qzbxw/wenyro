@@ -11,10 +11,14 @@
 	 *   about the real santa is ever displayed on the giftee side because
 	 *   the API never sends it.
 	 * - GET /chats/{thread_id}/messages + POST /chats/{thread_id}/read —
-	 *   history and read receipts. Opening a thread with unread incoming
-	 *   messages POSTs read (idempotent); a live incoming message is read
-	 *   immediately when its thread is the open one, otherwise it bumps the
-	 *   unread badge and shows one gentle toast.
+	 *   history and read receipts. EVERY thread open/switch refetches the
+	 *   history (review I-1: an outage-window message must not stay
+	 *   invisible behind a cached list) and reconciles the thread's unread
+	 *   badge from the fresh list; the read POST fires only when the fresh
+	 *   view actually shows the unread messages — never against a stale or
+	 *   failed view. A live incoming message is read immediately when its
+	 *   thread is the open one, otherwise it bumps the unread badge and
+	 *   shows one gentle toast.
 	 * - WS /ws/chat/{thread_id}?access_token= — `ready` after accept;
 	 *   events new_message (per-recipient views: `sender` is "me" for own
 	 *   messages, the masked object for a giftee viewing santa messages),
@@ -305,9 +309,15 @@
 		if (list !== undefined) {
 			if (list.some((m) => m.message_id === message.message_id)) return;
 			messagesByThread[threadId] = [...list, message];
+		} else {
+			// No local list (the thread was never opened, or its history load
+			// failed): the live event still deserves display — seed the list
+			// (review minor 5: the own echo must not vanish after a failed
+			// history load) and lift error/loading so the messages render
+			// instead of the state card.
+			messagesByThread[threadId] = [message];
+			historyState[threadId] = 'ready';
 		}
-		// No local list yet (thread never opened): the unread badge on the
-		// thread row already reflects the arrival.
 	}
 
 	/** After a (re)connect the client may have missed events — resync. */
@@ -363,28 +373,24 @@
 	// --- drawer ----------------------------------------------------------------------
 
 	function openThread(threadId: string): void {
-		const thread = threads.find((t) => t.thread_id === threadId);
-		if (thread === undefined) return;
+		if (threads.find((t) => t.thread_id === threadId) === undefined) return;
 		open = true;
 		activeThreadId = threadId;
 		notification = null;
 		uploadError = null;
 		composerError = null;
 		hapticImpact('light');
-		if (historyState[threadId] === undefined) void loadMessages(threadId);
-		if (thread.unread_count > 0) void markRead(threadId);
+		void openAndSync(threadId);
 	}
 
 	function switchThread(threadId: string): void {
 		if (threadId === activeThreadId) return;
-		const thread = threads.find((t) => t.thread_id === threadId);
-		if (thread === undefined) return;
+		if (threads.find((t) => t.thread_id === threadId) === undefined) return;
 		activeThreadId = threadId;
 		uploadError = null;
 		composerError = null;
 		hapticSelect();
-		if (historyState[threadId] === undefined) void loadMessages(threadId);
-		if (thread.unread_count > 0) void markRead(threadId);
+		void openAndSync(threadId);
 	}
 
 	function closeDrawer(): void {
@@ -393,14 +399,41 @@
 		hapticSelect();
 	}
 
-	async function loadMessages(threadId: string, silent = false): Promise<void> {
+	/**
+	 * EVERY open/switch refetches the thread history (review I-1: a message
+	 * that arrived while its socket was down would otherwise stay invisible
+	 * behind a cached list, and POST /read would flip it read server-side
+	 * without it ever being displayed). The read receipt fires only when the
+	 * fresh view actually shows the unread messages.
+	 */
+	async function openAndSync(threadId: string): Promise<void> {
+		const cached = historyState[threadId] !== undefined;
+		const fresh = await loadMessages(threadId, cached);
+		if (!fresh) return; // stale or empty view — never mark unseen messages read
+		const thread = threads.find((t) => t.thread_id === threadId);
+		if (thread !== undefined && thread.unread_count > 0) void markRead(threadId);
+	}
+
+	/**
+	 * Fetch one thread's history. `silent` revalidates behind the cached list
+	 * (no loading flash; a failure keeps the cached view). On success the
+	 * thread's unread badge is reconciled from the fresh list — the server's
+	 * own definition of unread (incoming messages with read_at still null).
+	 */
+	async function loadMessages(threadId: string, silent = false): Promise<boolean> {
 		if (!silent) historyState[threadId] = 'loading';
 		try {
 			const list = await api.chat.messages(threadId);
 			messagesByThread[threadId] = list;
 			historyState[threadId] = 'ready';
+			const unread = list.filter((m) => m.sender !== 'me' && m.read_at === null).length;
+			threads = threads.map((t) =>
+				t.thread_id === threadId ? { ...t, unread_count: unread } : t
+			);
+			return true;
 		} catch {
 			if (!silent) historyState[threadId] = 'error';
+			return false;
 		}
 	}
 
@@ -679,7 +712,7 @@
 					{#if activeThreadId !== null}
 						<button
 							type="button"
-							onclick={() => void loadMessages(activeThreadId)}
+							onclick={() => void openAndSync(activeThreadId)}
 							class="mx-4 inline-flex items-center gap-1.5 rounded-btn border border-subtle bg-elevated px-3 py-1.5 text-xs font-bold text-primary"
 						>
 							Повторить
