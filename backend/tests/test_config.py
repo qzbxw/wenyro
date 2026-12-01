@@ -57,6 +57,27 @@ def test_default_environment_is_dev(monkeypatch: pytest.MonkeyPatch) -> None:
     assert _settings().environment == "dev"
 
 
+def test_prod_forces_mock_payments_off_despite_true(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ENV", "prod")
+    monkeypatch.setenv("MOCK_PAYMENTS", "true")
+    s = _settings()
+    assert s.mock_payments is False
+    # End-to-end cookie gate (auth.py: `secure_cookies and not mock_payments`)
+    # therefore builds Secure cookies in prod even with MOCK_PAYMENTS=true set.
+    assert s.secure_cookies is True
+    assert s.secure_cookies and not s.mock_payments
+
+
+def test_dev_respects_mock_payments_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ENV", raising=False)
+    monkeypatch.delenv("ENVIRONMENT", raising=False)
+    monkeypatch.setenv("MOCK_PAYMENTS", "true")
+    assert _settings().mock_payments is True
+
+    monkeypatch.setenv("MOCK_PAYMENTS", "false")
+    assert _settings().mock_payments is False
+
+
 async def test_cors_preflight_put_allowed(client) -> None:
     """OPTIONS preflight for PUT passes the CORS middleware (200 + allow-methods)."""
     async with client() as ac:

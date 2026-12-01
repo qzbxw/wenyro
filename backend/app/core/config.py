@@ -117,11 +117,15 @@ class Settings(BaseSettings):
         return v.lower()
 
     @model_validator(mode="after")
-    def secure_cookies_fail_closed(self) -> "Settings":
+    def prod_fail_closed(self) -> "Settings":
         # Fail-closed: an explicit SECURE_COOKIES=false must NOT downgrade a
         # non-dev deployment to insecure cookies; only ENV=dev may disable it.
         if self.environment != "dev":
             self.secure_cookies = True
+            # Fail-closed money path: fake payments must be impossible in prod,
+            # regardless of an explicit MOCK_PAYMENTS=true; only ENV=dev may
+            # enable the mock provider.
+            self.mock_payments = False
         return self
 
     @field_validator("jwt_secret")
