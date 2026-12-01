@@ -20,6 +20,7 @@ os.environ.setdefault("JWT_SECRET", "test-secret-not-for-production-use")
 os.environ.setdefault("MOCK_PAYMENTS", "true")
 os.environ.setdefault("BOT_TOKEN", "123456:TESTBOT-TOKEN")
 os.environ.setdefault("BOT_WEBHOOK_SECRET", "test-webhook-secret")
+os.environ.setdefault("PAYMENT_WEBHOOK_SECRET", "test-payment-webhook-secret")
 
 
 # --- Telegram bot guard ------------------------------------------------------

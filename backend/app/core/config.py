@@ -89,6 +89,17 @@ class Settings(BaseSettings):
         default="deepseek-flash",
         description="DeepSeek chat model name.",
     )
+    payment_provider: str = Field(
+        default="mock",
+        description='Active payment provider: "mock" (dev) or "cashera".',
+    )
+    payment_webhook_secret: SecretStr = Field(
+        default=SecretStr(""),
+        description=(
+            "HMAC-SHA256 secret for provider webhooks (header X-Signature). "
+            "Empty -> webhook signatures never verify (fail-closed)."
+        ),
+    )
 
     @field_validator("jwt_secret")
     @classmethod
