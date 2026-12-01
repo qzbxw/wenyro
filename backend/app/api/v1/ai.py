@@ -71,6 +71,12 @@ def _strip_port(value: str) -> str:
 
 
 def _client_ip(request: Request, x_forwarded_for: str | None) -> str:
+    # TRUST ASSUMPTION: the client IP is taken from X-Forwarded-For (first
+    # value) ONLY because production sits behind a sanitizing reverse proxy
+    # (Caddy per docker-compose — the sole ingress, which sets/strips XFF).
+    # If the app is directly reachable, a client can mint arbitrary XFF
+    # values and bypass the public 3/day per-IP limit. Never expose the app
+    # directly; see the security note in .env.example.
     raw = ""
     if x_forwarded_for:
         raw = x_forwarded_for.split(",")[0].strip()
