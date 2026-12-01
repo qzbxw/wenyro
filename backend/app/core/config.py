@@ -37,6 +37,17 @@ class Settings(BaseSettings):
         default_factory=lambda: ["http://localhost:3000"],
         description="Allowed CORS origins (JSON list in env: CORS_ORIGINS).",
     )
+    s3_endpoint: str = Field(
+        default="",
+        description=(
+            "S3-compatible endpoint URL. Empty string selects local fallback "
+            "storage ({TEMP}/wenyro_uploads served at /uploads) — the default "
+            "for dev and autotests."
+        ),
+    )
+    s3_bucket: str = ""
+    s3_access_key: str = ""
+    s3_secret_key: SecretStr = SecretStr("")
 
     @field_validator("jwt_secret")
     @classmethod

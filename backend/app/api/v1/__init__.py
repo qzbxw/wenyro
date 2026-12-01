@@ -2,9 +2,10 @@
 
 from fastapi import APIRouter
 
-from app.api.v1 import auth, health, rooms
+from app.api.v1 import auth, health, rooms, wishlist
 
 api_router = APIRouter()
 api_router.include_router(auth.router, tags=["auth"])
 api_router.include_router(health.router, tags=["health"])
 api_router.include_router(rooms.router, tags=["rooms"])
+api_router.include_router(wishlist.router, tags=["wishlist"])
