@@ -1,9 +1,6 @@
 # Wenyro edge proxy.
-# For production with a real domain, replace the site address with, e.g.:
-#   wenyro.example.com {
-#       reverse_proxy app:8000
-#   }
-# (Caddy then automatically provisions TLS certificates on 443.)
+# Local dev uses the :80 block below; the wenyro.com block is the production
+# HTTPS site (Caddy auto-provisions TLS certificates on 443).
 
 {
 	admin off
@@ -11,4 +8,24 @@
 
 :80 {
 	reverse_proxy app:8000
+}
+
+# Production block. Upstream names are docker-compose services:
+# backend:8000 = сервис app из docker-compose (built from ./backend).
+# frontend:3000 arrives with Stage 12 and may not resolve yet — Caddy resolves
+# upstream names lazily at request time, so config load still succeeds.
+wenyro.com {
+	encode zstd gzip
+	handle /api/* {
+		reverse_proxy app:8000
+	}
+	handle /tg-webhook {
+		reverse_proxy app:8000
+	}
+	handle /ws/* {
+		reverse_proxy app:8000
+	}
+	handle {
+		reverse_proxy frontend:3000
+	}
 }

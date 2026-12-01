@@ -1,7 +1,9 @@
 """Static validation of docker-compose.yml + Caddyfile (host has no docker).
 
 Checks: required services exist; postgres/redis publish NO host ports;
-app exposes 8000; caddy publishes 80/443; Caddyfile proxies to app:8000.
+app exposes 8000; caddy publishes 80/443; Caddyfile proxies to app:8000;
+the wenyro.com production block routes /api/*, /tg-webhook and /ws/* to
+app:8000 and everything else to frontend:3000 (the :80 dev block stays).
 """
 
 import re
@@ -49,6 +51,41 @@ def main() -> int:
         bool(re.search(r"reverse_proxy\s+app:8000", caddyfile)),
         "Caddyfile reverse-proxies to app:8000",
     )
+
+    # Dev block (:80) must survive the production block addition.
+    check(
+        bool(re.search(r"^:80\s*\{", caddyfile, re.MULTILINE)),
+        "Caddyfile keeps the :80 local-dev block",
+    )
+
+    # Production block: wenyro.com routes /api/*, /tg-webhook and /ws/* to the
+    # backend (compose service 'app') and everything else to the frontend.
+    prod_match = re.search(r"^wenyro\.com\s*\{(.*)$", caddyfile, re.MULTILINE | re.DOTALL)
+    check(prod_match is not None, "Caddyfile has a wenyro.com production block")
+    if prod_match:
+        prod_block = prod_match.group(1)
+
+        def handle_upstream(path: str) -> str | None:
+            m = re.search(
+                r"handle\s+" + re.escape(path) + r"\s*\{[^}]*?reverse_proxy\s+(\S+)",
+                prod_block,
+            )
+            return m.group(1) if m else None
+
+        for path in ("/api/*", "/tg-webhook", "/ws/*"):
+            check(
+                handle_upstream(path) == "app:8000",
+                f"Caddyfile prod block routes {path} to app:8000",
+            )
+        default_m = re.search(r"handle\s*\{[^}]*?reverse_proxy\s+(\S+)", prod_block)
+        check(
+            default_m is not None and default_m.group(1) == "frontend:3000",
+            "Caddyfile prod block routes everything else to frontend:3000",
+        )
+        check(
+            "encode zstd gzip" in prod_block,
+            "Caddyfile prod block enables zstd/gzip encoding",
+        )
 
     dockerfile = (ROOT / "backend" / "Dockerfile").read_text()
     check("EXPOSE 8000" in dockerfile, "Dockerfile exposes 8000")

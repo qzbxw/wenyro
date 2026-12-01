@@ -7,7 +7,7 @@ running with defaults.
 
 from functools import lru_cache
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -39,9 +39,19 @@ class Settings(BaseSettings):
         description="Public base URL of the Mini App (bot start-button links point here).",
     )
     mock_payments: bool = True
+    environment: str = Field(
+        default="dev",
+        validation_alias=AliasChoices("ENV", "ENVIRONMENT"),
+        description='Deployment environment: "dev" locally, "prod" (or anything '
+        'else) on the VPS; lowercase-normalized.',
+    )
     secure_cookies: bool = Field(
         default=False,
-        description="Secure flag on auth cookies; forced off while mock_payments is on.",
+        description=(
+            "Secure flag on auth cookies; forced off while mock_payments is on. "
+            "Fail-closed: in any non-dev environment this is forced True "
+            "regardless of an explicit SECURE_COOKIES=false."
+        ),
     )
     cors_origins: list[str] = Field(
         default_factory=lambda: ["http://localhost:3000"],
@@ -100,6 +110,19 @@ class Settings(BaseSettings):
             "Empty -> webhook signatures never verify (fail-closed)."
         ),
     )
+
+    @field_validator("environment")
+    @classmethod
+    def environment_lowercase(cls, v: str) -> str:
+        return v.lower()
+
+    @model_validator(mode="after")
+    def secure_cookies_fail_closed(self) -> "Settings":
+        # Fail-closed: an explicit SECURE_COOKIES=false must NOT downgrade a
+        # non-dev deployment to insecure cookies; only ENV=dev may disable it.
+        if self.environment != "dev":
+            self.secure_cookies = True
+        return self
 
     @field_validator("jwt_secret")
     @classmethod
