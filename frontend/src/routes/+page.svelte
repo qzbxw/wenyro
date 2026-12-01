@@ -95,7 +95,7 @@
 				budget_max: budgetMax ?? undefined,
 				draw_mode: drawMode
 			});
-			myRooms.remember(room.code, room.title);
+			myRooms.remember(room.code, room.title, true);
 			hapticNotification('success');
 			await goto(`/r/${room.code}`);
 		} catch (err) {

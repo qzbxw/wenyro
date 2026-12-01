@@ -68,3 +68,28 @@ export function hapticSelect(): void {
 export function isTelegramMiniApp(): boolean {
 	return webApp !== null;
 }
+
+/**
+ * Open a t.me URL through the Telegram client (share dialogs included) —
+ * returns false outside the Mini App so the caller can fall back.
+ */
+export async function openTelegramLink(url: string): Promise<boolean> {
+	const app = await loadWebApp();
+	if (!app) return false;
+	app.openTelegramLink(url);
+	return true;
+}
+
+/**
+ * Open an external (non-t.me) URL — Telegram.WebApp.openLink inside the
+ * Mini App, plain window.open otherwise. Returns false only when the
+ * popup was blocked (the Mini App path always succeeds).
+ */
+export async function openExternalLink(url: string): Promise<boolean> {
+	const app = await loadWebApp();
+	if (app) {
+		app.openLink(url);
+		return true;
+	}
+	return window.open(url, '_blank', 'noopener') !== null;
+}

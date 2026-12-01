@@ -9,6 +9,7 @@
 	 * POST /ai/suggest (3/day per IP).
 	 */
 	import { api, ApiError, type AiIdea } from '$lib/api';
+	import { focusFirstIn, handleTabTrap } from '$lib/focus';
 	import { formatRub } from '$lib/format';
 	import { hapticNotification } from '$lib/telegram';
 	import { LoaderCircle, Package, ShoppingBag, Sparkles, X } from 'lucide-svelte';
@@ -16,9 +17,11 @@
 	type Props = {
 		roomCode?: string;
 		onClose?: () => void;
+		/** Stage 14: prefill «Кому дарим» from the giftee's card (rooms only). */
+		initialProfile?: string;
 	};
 
-	let { roomCode, onClose }: Props = $props();
+	let { roomCode, onClose, initialProfile }: Props = $props();
 
 	const isRoomMode = $derived(roomCode !== undefined);
 
@@ -29,12 +32,26 @@
 	let loading = $state(false);
 	let formError = $state<string | null>(null);
 	let ideas = $state<AiIdea[]>([]);
+	/** The role=dialog shell (modal mode) — focus trap target. */
+	let dialogEl = $state<HTMLElement | null>(null);
 
-	// Escape closes the dialog shell (backdrop button + X cover the rest).
+	// Prefill arrives via a mount effect: the modal is recreated per open,
+	// so this runs exactly once per dialog instance.
+	$effect(() => {
+		profile = initialProfile ?? '';
+	});
+
+	// Modal shell keyboard handling: Escape closes, Tab stays inside the
+	// dialog, and focus lands in the form on open (a11y carry-in, Stage 14).
 	$effect(() => {
 		if (onClose === undefined) return;
+		focusFirstIn(dialogEl);
 		function onKey(event: KeyboardEvent): void {
-			if (event.key === 'Escape') onClose?.();
+			if (event.key === 'Escape') {
+				onClose?.();
+				return;
+			}
+			if (dialogEl !== null && handleTabTrap(dialogEl, event)) event.preventDefault();
 		}
 		window.addEventListener('keydown', onKey);
 		return () => window.removeEventListener('keydown', onKey);
@@ -274,9 +291,11 @@
 			onclick={onClose}
 		></button>
 		<div
+			bind:this={dialogEl}
 			role="dialog"
 			aria-modal="true"
 			aria-label="ИИ-Санта: подбор подарков"
+			tabindex="-1"
 			class="relative max-h-[88dvh] w-full overflow-y-auto rounded-t-card border border-subtle bg-surface sm:max-w-[480px] sm:rounded-card"
 		>
 			{@render concierge()}

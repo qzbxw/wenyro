@@ -7,7 +7,8 @@
  * endpoint, the frontend remembers room codes in localStorage:
  *
  * - `remember()` is called right after a successful POST /rooms (main
- *   page) and later by the room page after a successful join (Stage 14).
+ *   page, with the device-local organizer flag) and by the room page after
+ *   a successful join (Stage 14).
  * - The /me profile lists these codes with an honest caption — they are
  *   device-local and are NOT restored on other devices/browsers.
  *
@@ -27,6 +28,13 @@ export interface MyRoomRef {
 	title: string;
 	/** ISO timestamp of when the room was remembered. */
 	addedAt: string;
+	/**
+	 * Device-local evidence that THIS device created the room (the creator
+	 * is its organizer). Not authoritative — organizer-only API calls are
+	 * the real check — but it avoids a needless 403 probe for the common
+	 * case. Rooms joined by code remember false.
+	 */
+	organizer: boolean;
 }
 
 function readStored(): MyRoomRef[] {
@@ -62,10 +70,10 @@ class MyRoomsStore {
 	rooms = $state<MyRoomRef[]>(readStored());
 
 	/** Add (or refresh) a code, newest first, deduped by code. */
-	remember(code: string, title: string): void {
+	remember(code: string, title: string, organizer = false): void {
 		const snapshot = title || code;
 		this.rooms = [
-			{ code, title: snapshot, addedAt: new Date().toISOString() },
+			{ code, title: snapshot, addedAt: new Date().toISOString(), organizer },
 			...this.rooms.filter((room) => room.code !== code)
 		].slice(0, MAX_ROOMS);
 		persist(this.rooms);
@@ -79,6 +87,11 @@ class MyRoomsStore {
 
 	has(code: string): boolean {
 		return this.rooms.some((room) => room.code === code);
+	}
+
+	/** Device-local creator evidence (see MyRoomRef.organizer). */
+	isOrganizer(code: string): boolean {
+		return this.rooms.some((room) => room.code === code && room.organizer);
 	}
 }
 
