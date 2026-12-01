@@ -12,6 +12,7 @@ import itertools
 import json
 import socket
 import tempfile
+import time
 import uuid
 from pathlib import Path
 
@@ -822,5 +823,50 @@ async def test_upload_chunked_oversized_413(client):
             },
         )
     assert resp.status_code == 413
+
+
+async def test_middleware_client_disconnect_does_not_spin():
+    """Fix round 2 (N-1): client abort mid-chunked-upload must not spin.
+
+    uvicorn 0.55 emits `http.disconnect` immediately and REPEATEDLY with no
+    suspension point once the connection is lost. The old loop treated it as
+    a buffered passthrough message and spun forever, freezing the event loop
+    (reviewer live-proved: one aborted pre-auth upload -> +1.6 GB RSS and a
+    dead server in ~1.5 s). Here a fake receive yields body chunks then the
+    disconnect pattern; the middleware must return promptly, never call the
+    app, and bound its receive calls.
+    """
+    from app.main import UploadSizeLimitMiddleware
+
+    state = {"receives": 0, "app_calls": 0, "sends": 0}
+
+    async def receive():
+        state["receives"] += 1
+        if state["receives"] <= 2:
+            return {"type": "http.request", "body": b"x" * 1024, "more_body": True}
+        # uvicorn's abort pattern: disconnect (repeatedly, ad infinitum).
+        return {"type": "http.disconnect"}
+
+    async def app(scope, receive, send):  # pragma: no cover — must never run
+        state["app_calls"] += 1
+
+    async def send(message):
+        state["sends"] += 1
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/api/v1/wishlist/upload-image",
+        "headers": [],
+    }
+    middleware = UploadSizeLimitMiddleware(app)
+    started = time.monotonic()
+    await middleware(scope, receive, send)
+    elapsed = time.monotonic() - started
+
+    assert state["app_calls"] == 0  # aborted request never reaches the app
+    assert state["sends"] == 0  # nothing is answered on a dead socket
+    assert state["receives"] == 3  # bounded: broke on the FIRST disconnect
+    assert elapsed < 1.0  # no spin
 
 

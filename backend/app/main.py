@@ -50,15 +50,29 @@ class UploadSizeLimitMiddleware:
         limit = storage.MAX_UPLOAD_BYTES + UPLOAD_LIMIT_SLACK_BYTES
         headers = dict(scope.get("headers") or [])
         content_length = headers.get(b"content-length")
-        if content_length is not None and int(content_length.decode()) > limit:
-            await self._413(scope, receive, send)
-            return
+        if content_length is not None:
+            # Malformed Content-Length must not 500: fall through to the
+            # byte-capped read, which protects regardless of the header.
+            try:
+                if int(content_length.decode()) > limit:
+                    await self._413(scope, receive, send)
+                    return
+            except ValueError:
+                pass
 
         buffered: list[dict] = []
         total = 0
         over_limit = False
+        disconnected = False
         while True:
             message = await receive()
+            if message["type"] == "http.disconnect":
+                # Client aborted (uvicorn 0.55 emits http.disconnect
+                # immediately and REPEATEDLY with no suspension point once the
+                # connection is lost). Break on the FIRST disconnect — looping
+                # further is a synchronous spin that freezes the event loop.
+                disconnected = True
+                break
             if message["type"] != "http.request":
                 buffered.append(message)
                 continue
@@ -72,6 +86,10 @@ class UploadSizeLimitMiddleware:
             buffered.append(message)
             if not message.get("more_body"):
                 break
+        if disconnected:
+            # Client is gone: do not invoke the app (Starlette raises
+            # ClientDisconnect if it reads) and do not answer a dead socket.
+            return
         if over_limit:
             await self._413(scope, receive, send)
             return
@@ -104,7 +122,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 def create_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(title="Wenyro API", version="0.1.0", lifespan=lifespan)
-    # CORS outermost so its headers also wrap the size-guard's 413 responses.
+    # Middleware order note: the LAST-added middleware is outermost, so
+    # UploadSizeLimitMiddleware currently wraps CORS and its 413 responses do
+    # NOT carry CORS headers (known minor, deferred — do not "fix" silently).
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
