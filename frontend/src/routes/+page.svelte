@@ -343,6 +343,11 @@
 							oninput={cleanJoinCode}
 							autocomplete="off"
 							spellcheck="false"
+							/* size=8 (the code length) keeps the input's intrinsic width
+							   below the 390px mobile viewport; with the default size=20
+							   the 0.3em tracking makes the whole page 431px wide
+							   (horizontal scroll on phones — caught by the visual gate). */
+							size="8"
 							placeholder="K7MNP2WX"
 							class="mono min-w-0 flex-1 rounded-input border border-subtle bg-elevated px-3 py-2 text-base tracking-[0.3em] text-primary placeholder:font-sans placeholder:text-secondary placeholder:tracking-normal"
 						/>

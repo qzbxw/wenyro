@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Маскированный Тайный Санта">
+  <!-- Masked Secret Santa avatar (backend MASKED_SANTA.avatar path).
+       Served from the frontend static dir: Caddy routes everything but
+       /api, /ws, /tg-webhook to this service, so /mascot/santa-mask.svg
+       resolves in production. Palette matches the midnight_velvet tokens. -->
+  <g>
+    <!-- Head -->
+    <circle cx="64" cy="72" r="34" fill="#131a2b" stroke="rgba(255,255,255,0.14)" stroke-width="2"/>
+    <!-- Hat cone -->
+    <path d="M32 52 C34 26 58 14 86 22 C74 32 68 42 66 50 Z" fill="#e11d48"/>
+    <!-- Hat trim -->
+    <rect x="28" y="48" width="62" height="12" rx="6" fill="#f5b041"/>
+    <!-- Pom-pom -->
+    <circle cx="88" cy="21" r="8" fill="#f8fafc"/>
+    <!-- Mystery mask: dark band with two glow eyes -->
+    <rect x="40" y="66" width="48" height="20" rx="10" fill="#04060a" stroke="rgba(255,255,255,0.14)" stroke-width="1.5"/>
+    <circle cx="55" cy="76" r="4.5" fill="#f8fafc"/>
+    <circle cx="73" cy="76" r="4.5" fill="#f8fafc"/>
+    <!-- Beard hint -->
+    <path d="M42 92 C50 108 78 108 86 92 C80 100 66 104 64 104 C62 104 48 100 42 92 Z" fill="#f8fafc" opacity="0.9"/>
+    <!-- Snow sparkle -->
+    <circle cx="103" cy="58" r="3" fill="#f8fafc" opacity="0.65"/>
+    <circle cx="22" cy="86" r="2" fill="#f8fafc" opacity="0.45"/>
+  </g>
+</svg>

@@ -49,6 +49,7 @@
 	} from '$lib/telegram';
 	import { untrack } from 'svelte';
 	import AiConciergeModal from '$lib/components/AiConciergeModal.svelte';
+	import ChatDrawer from '$lib/components/ChatDrawer.svelte';
 	import CupidMatrix from '$lib/components/CupidMatrix.svelte';
 	import GiftCard from '$lib/components/GiftCard.svelte';
 	import UpgradeModal from '$lib/components/UpgradeModal.svelte';
@@ -799,6 +800,11 @@
 					{/if}
 				{/if}
 			</section>
+		{/if}
+
+		<!-- Anonymous chats (drawn only): the drawer renders its own card. -->
+		{#if room.status === 'drawn'}
+			<ChatDrawer roomCode={code} />
 		{/if}
 
 		<!-- Organizer panel: only with organizer evidence, lobby only. -->

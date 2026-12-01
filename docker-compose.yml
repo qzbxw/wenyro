@@ -27,6 +27,20 @@ services:
     networks:
       - wenyro
 
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    environment:
+      # adapter-node builds absolute URLs from ORIGIN; behind Caddy the public
+      # origin is the HTTPS site (Stage 12 report's ready-to-paste block).
+      - ORIGIN=https://wenyro.com
+    # 3000 stays INSIDE the wenyro network: Caddy (the only ingress)
+    # reverse-proxies wenyro.com → frontend:3000; no host port is published.
+    expose:
+      - "3000"
+    networks:
+      - wenyro
+
   caddy:
     image: caddy:2
     ports:
@@ -38,6 +52,7 @@ services:
       - caddy_config:/config
     depends_on:
       - app
+      - frontend
     restart: unless-stopped
     networks:
       - wenyro
