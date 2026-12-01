@@ -14,8 +14,6 @@ from app.services.payments.base import (
     verify_hmac_sha256_hex,
 )
 
-SIGNATURE_HEADER = "X-Signature"
-
 
 class MockProvider(PaymentProvider):
     async def create_payment(self, order: Order) -> str:

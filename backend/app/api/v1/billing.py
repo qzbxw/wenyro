@@ -4,7 +4,11 @@ Contract:
 - POST /billing/create-order — organizer-only (403 otherwise, 401 unauth),
   upgrade-only charge math (`target_price - current_plan_price`), promo
   support (percent discount on the charge; grant_plan promos switch the
-  target plan; lower/equal grants are rejected). Charge 0 (100% promo) pays
+  target plan; lower/equal grants are rejected). One pending order per room
+  at a time (409 pending_order_exists — the client resolves/cancels the old
+  one first; the Stage 12/14 UI adds the cancel flow): the room row is
+  SELECT ... FOR UPDATE'd before the guard, so plan/charge cannot go stale
+  and concurrent create-orders serialize. Charge 0 (100% promo) pays
   the order immediately in the same transaction and applies the plan — no
   provider call, payment_url null. Otherwise the order is flushed, the
   provider asked for a payment URL and everything commits atomically; if the
@@ -19,8 +23,11 @@ Contract:
   upgrades the room (plan_code + max_participants from PLAN_LIMITS) and
   notifies the organizer — notification dispatched after commit, awaited,
   10s-capped (Stage 08 chat_bridge convention). "failed" -> order failed, no
-  plan change; "refunded" -> order refunded, plan stays (downgrade-on-refund
-  is deferred: TODO in the refunded branch of billing_webhook).
+  plan change. "refunded" is recorded for paid OR pending orders (paid_at
+  kept, room plan NOT changed — downgrade-on-refund deferred), responds
+  {"status": "refunded"}; a refund on an already-refunded order (or any
+  later webhook on one) is a terminal idempotent no-op
+  {"status": "already_refunded"} — refunded orders are never resurrected.
 
 Zero-leak: signatures and secrets are never logged; parse errors never echo
 the raw body.
@@ -95,13 +102,28 @@ async def create_order(
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     settings = get_settings()
+    # FOR UPDATE: the plan/charge inputs cannot go stale mid-transaction, and
+    # concurrent create-orders for the same room serialize on this row lock.
     room = (
-        await db.execute(select(Room).where(Room.code == body.room_code))
+        await db.execute(
+            select(Room).where(Room.code == body.room_code).with_for_update()
+        )
     ).scalar_one_or_none()
     if room is None:
         raise HTTPException(status_code=404, detail="room_not_found")
     if room.organizer_id != user.id:
         raise HTTPException(status_code=403, detail="not_organizer")
+    # One pending order per room at a time: the client must resolve/cancel
+    # the previous one first (the Stage 12/14 UI adds the cancel flow).
+    pending = (
+        await db.execute(
+            select(Order.id).where(
+                Order.room_id == room.id, Order.status == "pending"
+            )
+        )
+    ).scalar_one_or_none()
+    if pending is not None:
+        raise HTTPException(status_code=409, detail="pending_order_exists")
 
     target = body.plan_code
     if target not in PLAN_LIMITS:
@@ -217,13 +239,35 @@ async def billing_webhook(
     if order is None:
         raise HTTPException(status_code=404, detail="order_not_found")
 
-    if order.status == "paid":
-        # Idempotency: duplicate delivery -> zero side effects, no second
-        # notification. Commit releases the row lock.
+    if order.status == "paid" and payload["status"] != "refunded":
+        # Idempotency for duplicate paid/failed deliveries: zero side
+        # effects, no second notification. Commit releases the row lock.
         await db.commit()
         return {"status": "already_paid"}
 
     status = payload["status"]
+    if order.status == "refunded":
+        # Refunded is terminal: a repeated refund is an idempotent
+        # already_refunded no-op, and later paid/failed callbacks must not
+        # resurrect the order (money already returned).
+        await db.commit()
+        return {"status": "already_refunded"}
+    if status == "refunded":
+        # Refunds are recorded for paid OR pending orders; paid_at is kept
+        # and the room plan intentionally stays (downgrade on refund is
+        # deferred — TODO(billing): refund policy for paid rooms).
+        order.status = "refunded"
+        await db.commit()
+        logger.info(
+            "order %s refunded; plan %s stays on room %s (downgrade deferred)",
+            order.provider_order_id,
+            order.plan_code,
+            order.room_id,
+        )
+        await _notify_organizer(
+            order.id, "Заказ возвращён", f"Возврат по тарифу «{order.plan_code}»."
+        )
+        return {"status": "refunded"}
     if status == "paid":
         order.status = "paid"
         order.paid_at = datetime.now(UTC)
@@ -234,38 +278,31 @@ async def billing_webhook(
         ).scalar_one()
         _apply_plan(room, order.plan_code)
         await db.commit()
-        await _notify_paid(order.id)
+        await _notify_organizer(
+            order.id,
+            "Оплата прошла",
+            f"Тариф «{order.plan_code}» активирован для комнаты «{room.title}».",
+        )
         return {"status": "paid"}
-    if status == "failed":
-        order.status = "failed"
-        await db.commit()
-        return {"status": "failed"}
-    # "refunded": order marked, room plan intentionally stays (downgrade on
-    # refund is deferred — TODO(billing): refund policy for paid rooms).
-    order.status = "refunded"
+    # "failed"
+    order.status = "failed"
     await db.commit()
-    logger.info(
-        "order %s refunded; plan %s stays on room %s (downgrade deferred)",
-        order.provider_order_id,
-        order.plan_code,
-        order.room_id,
-    )
-    return {"status": "refunded"}
+    return {"status": "failed"}
 
 
-async def _notify_paid(order_id: uuid.UUID) -> None:
+async def _notify_organizer(order_id: uuid.UUID, title: str, body: str) -> None:
     """Best-effort organizer notification, after commit, awaited and 10s-capped
     (chat_bridge convention — a hung Telegram leg must not stall the webhook).
     Opens its own short session: the request session is already closed."""
     try:
-        await _do_notify_paid(order_id)
+        await _do_notify_organizer(order_id, title, body)
     except TimeoutError:
-        logger.warning("paid notification timed out for order %s", order_id)
+        logger.warning("%s notification timed out for order %s", title, order_id)
     except Exception:
-        logger.exception("paid notification failed for order %s", order_id)
+        logger.exception("%s notification failed for order %s", title, order_id)
 
 
-async def _do_notify_paid(order_id: uuid.UUID) -> None:
+async def _do_notify_organizer(order_id: uuid.UUID, title: str, body: str) -> None:
     async with async_session_factory() as db:
         order = await db.get(Order, order_id)
         if order is None:
@@ -276,7 +313,7 @@ async def _do_notify_paid(order_id: uuid.UUID) -> None:
         await notifier.notify_user(
             db,
             order.user_id,
-            "Оплата прошла",
-            f"Тариф «{order.plan_code}» активирован для комнаты «{room.title}».",
+            title,
+            body,
             f"/r/{room.code}",
         )

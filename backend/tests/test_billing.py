@@ -6,6 +6,7 @@ real HMAC-SHA256 hex of the raw body under PAYMENT_WEBHOOK_SECRET (set in
 conftest before app import). Promo rows are seeded directly via the DB.
 """
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -438,6 +439,148 @@ async def test_webhook_failed_leaves_plan(client, db_session):
     db_room = await _room_by_code(db_session, room.code)
     assert db_room.plan_code == "cupid_plus"
     assert db_room.max_participants == 10
+
+
+# ---------------------------------------------------------------------------
+# refunds (fix round 1, ruling I-1)
+
+
+async def test_webhook_refund_on_pending(client, db_session, monkeypatch):
+    organizer = await _guest(client)
+    room = await _mk_room(client, organizer)
+    await _set_room_plan(db_session, room, "cupid_plus")
+    order = await _mk_pending_order(db_session, room, "team_25", 441)
+    calls: list[dict] = []
+    _notify_recorder(monkeypatch, calls)
+    resp = await _post_webhook(
+        client, "mock", {"provider_order_id": order.provider_order_id, "status": "refunded"}
+    )
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "refunded"}
+    await db_session.refresh(order)
+    assert order.status == "refunded"
+    db_room = await _room_by_code(db_session, room.code)
+    assert db_room.plan_code == "cupid_plus"
+    assert db_room.max_participants == 10
+    assert len(calls) == 1
+    assert calls[0]["title"] == "Заказ возвращён"
+
+
+async def test_webhook_refund_on_paid_records_and_keeps_plan(
+    client, db_session, monkeypatch
+):
+    organizer = await _guest(client)
+    room = await _mk_room(client, organizer)
+    await _set_room_plan(db_session, room, "cupid_plus")
+    order = await _mk_pending_order(db_session, room, "team_25", 441)
+    calls: list[dict] = []
+    _notify_recorder(monkeypatch, calls)
+    # Pay first.
+    resp = await _post_webhook(
+        client, "mock", {"provider_order_id": order.provider_order_id, "status": "paid"}
+    )
+    assert resp.json() == {"status": "paid"}
+    await db_session.refresh(order)
+    paid_at = order.paid_at
+    # Then refund: the paid gate must NOT swallow it.
+    resp = await _post_webhook(
+        client, "mock", {"provider_order_id": order.provider_order_id, "status": "refunded"}
+    )
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "refunded"}
+    await db_session.refresh(order)
+    assert order.status == "refunded"
+    assert order.paid_at == paid_at  # kept
+    db_room = await _room_by_code(db_session, room.code)
+    assert db_room.plan_code == "team_25"  # plan stays (no downgrade)
+    assert db_room.max_participants == 25
+    titles = [c["title"] for c in calls]
+    assert titles == ["Оплата прошла", "Заказ возвращён"]
+
+    # Double refund: idempotent no-op, no duplicate notification.
+    resp = await _post_webhook(
+        client, "mock", {"provider_order_id": order.provider_order_id, "status": "refunded"}
+    )
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "already_refunded"}
+    assert len(calls) == 2
+    # A later paid callback cannot resurrect a refunded order.
+    resp = await _post_webhook(
+        client, "mock", {"provider_order_id": order.provider_order_id, "status": "paid"}
+    )
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "already_refunded"}
+    await db_session.refresh(order)
+    assert order.status == "refunded"
+    assert len(calls) == 2
+
+
+async def test_webhook_failed_after_paid_still_noop(client, db_session):
+    organizer = await _guest(client)
+    room = await _mk_room(client, organizer)
+    order = await _mk_pending_order(db_session, room, "team_25", 441)
+    for status in ("paid", "failed"):
+        resp = await _post_webhook(
+            client, "mock", {"provider_order_id": order.provider_order_id, "status": status}
+        )
+        assert resp.status_code == 200
+        if status == "paid":
+            assert resp.json() == {"status": "paid"}
+        else:
+            assert resp.json() == {"status": "already_paid"}
+    await db_session.refresh(order)
+    assert order.status == "paid"
+
+
+# ---------------------------------------------------------------------------
+# single-pending-order guard + FOR UPDATE staleness (fix round 1, ruling I-2)
+
+
+async def test_second_create_order_409_until_paid(client, db_session):
+    organizer = await _guest(client)
+    room = await _mk_room(client, organizer)
+    await _set_room_plan(db_session, room, "cupid_plus")
+    first = await _create_order(client, organizer, room, "team_25")
+    assert first.status_code == 200
+    second = await _create_order(client, organizer, room, "office_60")
+    assert second.status_code == 409
+    assert second.json() == {"detail": "pending_order_exists"}
+    # After the first order's webhook pays, no pending is left -> new order OK.
+    order = await db_session.get(Order, uuid.UUID(first.json()["order_id"]))
+    resp = await _post_webhook(
+        client, "mock", {"provider_order_id": order.provider_order_id, "status": "paid"}
+    )
+    assert resp.json() == {"status": "paid"}
+    third = await _create_order(client, organizer, room, "office_60")
+    assert third.status_code == 200, third.text
+    pending = (
+        await db_session.execute(
+            select(func.count())
+            .select_from(Order)
+            .where(Order.room_id == room.id, Order.status == "pending")
+        )
+    ).scalar_one()
+    assert pending == 1
+
+
+async def test_parallel_create_orders_single_pending(client, db_session):
+    organizer = await _guest(client)
+    room = await _mk_room(client, organizer)
+    await _set_room_plan(db_session, room, "cupid_plus")
+    results = await asyncio.gather(
+        _create_order(client, organizer, room, "team_25"),
+        _create_order(client, organizer, room, "office_60"),
+    )
+    statuses = sorted(r.status_code for r in results)
+    # Exactly one order created, the other serialized into a 409.
+    assert statuses == [200, 409]
+    pending_ids = (
+        await db_session.execute(
+            select(Order.id).where(Order.room_id == room.id, Order.status == "pending")
+        )
+    ).scalars().all()
+    assert len(pending_ids) == 1
+    assert str(pending_ids[0]) in {r.json()["order_id"] for r in results if r.status_code == 200}
 
 
 # ---------------------------------------------------------------------------
