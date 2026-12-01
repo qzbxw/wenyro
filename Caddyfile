@@ -1,0 +1,14 @@
+# Wenyro edge proxy.
+# For production with a real domain, replace the site address with, e.g.:
+#   wenyro.example.com {
+#       reverse_proxy app:8000
+#   }
+# (Caddy then automatically provisions TLS certificates on 443.)
+
+{
+	admin off
+}
+
+:80 {
+	reverse_proxy app:8000
+}

@@ -1,0 +1,62 @@
+"""Static validation of docker-compose.yml + Caddyfile (host has no docker).
+
+Checks: required services exist; postgres/redis publish NO host ports;
+app exposes 8000; caddy publishes 80/443; Caddyfile proxies to app:8000.
+"""
+
+import re
+import sys
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+
+failures: list[str] = []
+
+
+def check(cond: bool, msg: str) -> None:
+    if cond:
+        print(f"PASS: {msg}")
+    else:
+        failures.append(msg)
+        print(f"FAIL: {msg}")
+
+
+def published_ports(service: dict) -> list[str]:
+    ports = service.get("ports") or []
+    return [p if isinstance(p, str) else f"{p.get('published', '')}:{p.get('target', '')}" for p in ports]
+
+
+def main() -> int:
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
+    services = compose.get("services", {})
+
+    for svc in ("app", "caddy", "postgres", "redis"):
+        check(svc in services, f"service '{svc}' exists")
+
+    check(not published_ports(services["postgres"]), "postgres has no host port mappings")
+    check(not published_ports(services["redis"]), "redis has no host port mappings")
+
+    check("8000:8000" in published_ports(services["app"]), "app publishes 8000:8000")
+    caddy_ports = published_ports(services["caddy"])
+    check("80:80" in caddy_ports and "443:443" in caddy_ports, "caddy publishes 80 and 443")
+
+    check("build" in services["app"], "app is built from ./backend")
+
+    caddyfile = (ROOT / "Caddyfile").read_text()
+    check(
+        bool(re.search(r"reverse_proxy\s+app:8000", caddyfile)),
+        "Caddyfile reverse-proxies to app:8000",
+    )
+
+    dockerfile = (ROOT / "backend" / "Dockerfile").read_text()
+    check("EXPOSE 8000" in dockerfile, "Dockerfile exposes 8000")
+    check("uvicorn" in dockerfile, "Dockerfile runs uvicorn")
+
+    print(f"\n{'OK' if not failures else 'FAILED'}: {len(failures)} failure(s)")
+    return 0 if not failures else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

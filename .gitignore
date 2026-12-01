@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+
+# Environment / secrets
+.env
+.env.local
+.env.*.local
+
+# Postgres / local data
+pgdata/
+*.pgdata/
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
