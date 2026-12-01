@@ -166,10 +166,18 @@ def solve_draw(
             return {ids[g]: ids[r] for g, r in enumerate(assign)}
 
         if stack and stack[-1][4]:
-            # Resume a frame we backtracked into: try its remaining candidates.
+            # Resume a frame we backtracked into: release its previous
+            # placement first (the child's undo only popped the child), then
+            # try its remaining candidates against the restored state.
             frame = stack[-1]
             frame[4] = False
             g, cand_list, idx = frame[0], frame[1], frame[2]
+            old_r = frame[3]
+            if old_r != -1:
+                assign[g] = -1
+                recv_giver[old_r] = -1
+                avail |= 1 << old_r
+                frame[3] = -1
             mask = candidates(g)
             placed = False
             while idx < len(cand_list):

@@ -195,6 +195,36 @@ def test_all_forced_solvable() -> None:
     assert result == {a: b, b: c, c: a}
 
 
+def test_backtracking_retry_n4_regression() -> None:
+    # Regression for fix round 1 (C1): the resume path must release the
+    # frame's previous placement before retrying. Witness solution for these
+    # exclusions: A→D, B→C, C→A, D→B; the unfixed engine falsely returned
+    # no_solution on 9/20 seeds (e.g. seed 1).
+    a, b, c, d = (uid(i) for i in range(4))
+    ids = [a, b, c, d]
+    excluded = [(a, b), (b, a), (c, d), (d, a)]
+    for seed in range(100):
+        random.seed(seed)
+        result = solve_draw(ids, excluded=excluded, no_mutual_pairs=True)
+        assert_valid_draw(result, ids, excluded=excluded)
+    random.seed(1)
+    result = solve_draw(ids, excluded=excluded)
+    assert result == {a: d, b: c, c: a, d: b}
+
+
+def test_backtracking_heavy_dense_exclusions() -> None:
+    # Backtracking-heavy: 12 people where every giver is excluded from their
+    # 5 successors (mod 12). Solvable, but greedy chains dead-end often, so
+    # the solver must retry at parent level across several seeds.
+    n = 12
+    ids = [uid(i) for i in range(n)]
+    excluded = [(ids[i], ids[(i + k) % n]) for i in range(n) for k in range(1, 6)]
+    for seed in range(20):
+        random.seed(seed)
+        result = solve_draw(ids, excluded=excluded)
+        assert_valid_draw(result, ids, excluded=excluded)
+
+
 def test_performance_100_under_50ms() -> None:
     solve_draw([uid(i) for i in range(100)])  # warm-up (imports, allocator)
     timings: list[float] = []
