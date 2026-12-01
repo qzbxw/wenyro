@@ -118,14 +118,29 @@ async def parse_url(
 
 @router.get("/wishlist")
 async def list_wishlist(
+    room_code: str | None = None,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
+    """Personal list, or — with ?room_code= — the caller's own items in that room.
+
+    room_code branches stay in one filtered query (no N+1). Empty or invalid
+    room_code is a lookup like any other: unknown code / non-participant -> 404
+    (rooms-stage no-enumeration pattern). Same item serializer and ordering as
+    the personal list.
+    """
+    stmt = select(WishlistItem).where(WishlistItem.user_id == user.id)
+    if room_code is not None:
+        room = await _room_or_404(db, room_code)
+        await _participant_or_404(db, room.id, user.id)
+        stmt = stmt.where(WishlistItem.room_id == room.id)
+    else:
+        stmt = stmt.where(WishlistItem.room_id.is_(None))
     items = (
         await db.execute(
-            select(WishlistItem)
-            .where(WishlistItem.user_id == user.id, WishlistItem.room_id.is_(None))
-            .order_by(WishlistItem.sort_order, WishlistItem.created_at, WishlistItem.id)
+            stmt.order_by(
+                WishlistItem.sort_order, WishlistItem.created_at, WishlistItem.id
+            )
         )
     ).scalars().all()
     return {"items": [_item_card(item) for item in items]}

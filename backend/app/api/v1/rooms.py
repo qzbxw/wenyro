@@ -481,6 +481,34 @@ async def delete_constraint(
     return {"deleted": True}
 
 
+@router.get("/rooms/{code}/constraints")
+async def list_constraints(
+    code: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Organizer-only read of the room's Cupid rules (Stage 16A).
+
+    Returns all rows for the room regardless of room status (lobby/drawn):
+    after a draw the organizer must still see which constraints were applied.
+    Single query, no state change.
+    """
+    room = await _get_room_or_404(db, code)
+    _require_organizer(room, user)
+    constraints = await _constraints_sorted(db, room.id)
+    return {
+        "constraints": [
+            {
+                "id": str(c.id),
+                "giver_participant_id": str(c.giver_participant_id),
+                "receiver_participant_id": str(c.receiver_participant_id),
+                "constraint_type": c.constraint_type,
+            }
+            for c in constraints
+        ]
+    }
+
+
 @router.post("/rooms/{code}/validate-draw")
 async def validate_draw(
     code: str,

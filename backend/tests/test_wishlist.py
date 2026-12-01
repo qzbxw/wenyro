@@ -597,6 +597,79 @@ async def test_personal_list_excludes_room_items(client):
     assert titles == ["Личная"]
 
 
+# --- Stage 16A: room-scoped own-wishlist read (?room_code=) ------------------
+
+
+async def test_room_list_own_items_only_and_ordered(client):
+    token = await _guest(client)
+    code_a = await _make_room(client, token)
+    code_b = await _make_room(client, token)  # token is a participant of both
+    async with client() as ac:
+        await ac.post(
+            "/api/v1/wishlist", json={"title": "Личная"}, headers=_h(token)
+        )
+        await ac.post(
+            "/api/v1/wishlist",
+            json={"title": "A1", "room_code": code_a, "sort_order": 5},
+            headers=_h(token),
+        )
+        await ac.post(
+            "/api/v1/wishlist",
+            json={"title": "A2", "room_code": code_a, "sort_order": 1},
+            headers=_h(token),
+        )
+        await ac.post(
+            "/api/v1/wishlist",
+            json={"title": "B1", "room_code": code_b},
+            headers=_h(token),
+        )
+        listed_a = await ac.get(
+            f"/api/v1/wishlist?room_code={code_a}", headers=_h(token)
+        )
+        listed_b = await ac.get(
+            f"/api/v1/wishlist?room_code={code_b}", headers=_h(token)
+        )
+        personal = await ac.get("/api/v1/wishlist", headers=_h(token))
+    assert listed_a.status_code == 200, listed_a.text
+    items_a = listed_a.json()["items"]
+    # Room-scoped read excludes personal items and the other room's items;
+    # ordering matches the personal list (sort_order first).
+    assert [i["title"] for i in items_a] == ["A2", "A1"]
+    assert all(i["room_id"] is not None for i in items_a)
+    assert [i["title"] for i in listed_b.json()["items"]] == ["B1"]
+    assert [i["title"] for i in personal.json()["items"]] == ["Личная"]
+
+
+async def test_room_list_empty_room_returns_empty_items(client):
+    token = await _guest(client)
+    code = await _make_room(client, token)
+    async with client() as ac:
+        resp = await ac.get(f"/api/v1/wishlist?room_code={code}", headers=_h(token))
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"items": []}
+
+
+async def test_room_list_non_participant_unknown_and_anon_404_401(client):
+    organizer = await _guest(client)
+    outsider = await _guest(client)
+    code = await _make_room(client, organizer)
+    async with client() as ac:
+        # Not 403: no participant enumeration (same pattern as create).
+        assert (
+            await ac.get(
+                f"/api/v1/wishlist?room_code={code}", headers=_h(outsider)
+            )
+        ).status_code == 404
+        assert (
+            await ac.get("/api/v1/wishlist?room_code=ZZZZZZZZ", headers=_h(outsider))
+        ).status_code == 404
+        # Empty value is a lookup like any other -> 404, not the personal list.
+        assert (
+            await ac.get("/api/v1/wishlist?room_code=", headers=_h(outsider))
+        ).status_code == 404
+        assert (await ac.get(f"/api/v1/wishlist?room_code={code}")).status_code == 401
+
+
 async def test_wishlist_crud_unauthenticated_401(client):
     async with client() as ac:
         assert (await ac.get("/api/v1/wishlist")).status_code == 401

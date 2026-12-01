@@ -419,6 +419,102 @@ async def test_delete_constraint_roundtrip_and_404(client) -> None:
     assert missing.status_code == 404
 
 
+# --- 3b. constraints GET (Stage 16A): organizer-only persistence read --------
+
+
+async def test_get_constraints_organizer_sees_created_rows(client, db_session) -> None:
+    room, tokens, ids = await _room_with_ids(client, 3)
+    await _set_plan(db_session, room["code"], "cupid_plus")
+    code = room["code"]
+    force = await _add_constraint(
+        client,
+        tokens[0],
+        code,
+        constraint_type="force",
+        giver_participant_id=ids[0],
+        receiver_participant_id=ids[1],
+    )
+    assert force.status_code == 201, force.text
+    exclude = await _add_constraint(
+        client,
+        tokens[0],
+        code,
+        constraint_type="exclude",
+        giver_participant_id=ids[2],
+        receiver_participant_id=ids[0],
+    )
+    assert exclude.status_code == 201, exclude.text
+    async with client() as ac:
+        resp = await ac.get(
+            f"/api/v1/rooms/{code}/constraints", headers=_h(tokens[0])
+        )
+    assert resp.status_code == 200, resp.text
+    rows = resp.json()["constraints"]
+    assert len(rows) == 2
+    for row in rows:
+        assert set(row) == {
+            "id",
+            "giver_participant_id",
+            "receiver_participant_id",
+            "constraint_type",
+        }
+        assert row["id"] in {force.json()["constraint_id"], exclude.json()["constraint_id"]}
+    by_type = {row["constraint_type"]: row for row in rows}
+    assert by_type["force"]["giver_participant_id"] == ids[0]
+    assert by_type["force"]["receiver_participant_id"] == ids[1]
+    assert by_type["exclude"]["giver_participant_id"] == ids[2]
+    assert by_type["exclude"]["receiver_participant_id"] == ids[0]
+
+
+async def test_get_constraints_visible_after_draw(client, db_session) -> None:
+    # Documented choice: rows are readable in any room status, drawn included —
+    # the organizer must see which rules were applied to the finished draw.
+    room, tokens, ids = await _room_with_ids(client, 3)
+    await _set_plan(db_session, room["code"], "cupid_plus")
+    code = room["code"]
+    resp = await _add_constraint(
+        client,
+        tokens[0],
+        code,
+        constraint_type="exclude",
+        giver_participant_id=ids[0],
+        receiver_participant_id=ids[1],
+    )
+    assert resp.status_code == 201, resp.text
+    assert (await _draw(client, tokens[0], code)).status_code == 200
+    async with client() as ac:
+        listed = await ac.get(
+            f"/api/v1/rooms/{code}/constraints", headers=_h(tokens[0])
+        )
+    assert listed.status_code == 200, listed.text
+    assert len(listed.json()["constraints"]) == 1
+
+
+async def test_get_constraints_access_rules(client) -> None:
+    room, tokens, _ = await _room_with_ids(client, 3)
+    code = room["code"]
+    stranger = await _guest(client)
+    async with client() as ac:
+        # Participant is 403 too (spec: organizer-only, 403 for everyone else).
+        assert (
+            await ac.get(f"/api/v1/rooms/{code}/constraints", headers=_h(tokens[1]))
+        ).status_code == 403
+        assert (
+            await ac.get(f"/api/v1/rooms/{code}/constraints", headers=_h(stranger))
+        ).status_code == 403
+        assert (await ac.get(f"/api/v1/rooms/{code}/constraints")).status_code == 401
+        assert (
+            await ac.get(
+                "/api/v1/rooms/ZZZZZZZZ/constraints", headers=_h(tokens[0])
+            )
+        ).status_code == 404
+        empty = await ac.get(
+            f"/api/v1/rooms/{code}/constraints", headers=_h(tokens[0])
+        )
+    assert empty.status_code == 200
+    assert empty.json() == {"constraints": []}
+
+
 # --- 4. validate-draw (dry run) ----------------------------------------------
 
 
