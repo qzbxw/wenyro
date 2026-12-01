@@ -110,7 +110,7 @@ class DrawConstraint(Base, UUIDPrimaryKeyMixin):
     constraint_type: Mapped[str] = mapped_column(draw_constraint_type)
 
 
-class Assignment(Base, UUIDPrimaryKeyMixin):
+class Assignment(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     __tablename__ = "assignments"
 
     room_id: Mapped[uuid.UUID] = mapped_column(

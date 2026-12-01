@@ -135,6 +135,7 @@ def upgrade() -> None:
     sa.Column('giver_participant_id', sa.Uuid(), nullable=False),
     sa.Column('receiver_participant_id', sa.Uuid(), nullable=False),
     sa.Column('id', sa.Uuid(), nullable=False),
+    sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
     sa.ForeignKeyConstraint(['giver_participant_id'], ['participants.id'], ondelete='CASCADE'),
     sa.ForeignKeyConstraint(['receiver_participant_id'], ['participants.id'], ondelete='CASCADE'),
     sa.ForeignKeyConstraint(['room_id'], ['rooms.id'], ondelete='CASCADE'),

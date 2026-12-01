@@ -42,6 +42,55 @@ SPEC_ENUMS = {
     "order_status",
 }
 
+# Exact per-table column sets (name level): catches column-level drift that
+# table-name checks cannot (regression C1: assignments.created_at was missing).
+EXPECTED_COLUMNS: dict[str, set[str]] = {
+    "users": {
+        "id", "telegram_id", "telegram_username", "display_name", "avatar_url",
+        "email", "birthday", "created_at",
+    },
+    "push_subscriptions": {
+        "id", "user_id", "endpoint", "p256dh", "auth", "created_at",
+    },
+    "rooms": {
+        "id", "code", "title", "description", "organizer_id", "budget_min",
+        "budget_max", "currency", "draw_date", "exchange_date", "draw_mode",
+        "status", "plan_code", "max_participants", "theme_preset",
+        "no_mutual_pairs", "custom_logo_url", "created_at",
+    },
+    "participants": {
+        "id", "room_id", "user_id", "display_name_override", "wishlist_note",
+        "gift_status", "joined_at",
+    },
+    "draw_constraints": {
+        "id", "room_id", "giver_participant_id", "receiver_participant_id",
+        "constraint_type",
+    },
+    "assignments": {
+        "id", "room_id", "giver_participant_id", "receiver_participant_id",
+        "created_at",
+    },
+    "wishlist_items": {
+        "id", "user_id", "room_id", "title", "url", "price_rub", "image_url",
+        "comment", "sort_order", "created_at",
+    },
+    "chat_threads": {
+        "id", "room_id", "assignment_id", "created_at",
+    },
+    "chat_messages": {
+        "id", "thread_id", "sender_role", "sender_participant_id", "body",
+        "image_url", "tg_message_id", "read_at", "created_at",
+    },
+    "orders": {
+        "id", "room_id", "user_id", "plan_code", "amount_rub", "provider",
+        "provider_order_id", "status", "paid_at", "created_at",
+    },
+    "promo_codes": {
+        "code", "discount_percent", "grant_plan", "max_uses", "used_count",
+        "expires_at",
+    },
+}
+
 
 @pytest.fixture(scope="module")
 def migration_server(tmp_path_factory: pytest.TempPathFactory) -> pgserver.PostgresServer:
@@ -84,7 +133,7 @@ def _run_alembic(db_url: str, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-async def _fetch(db_url: str, query: str) -> list[asyncpg.Record]:
+async def _fetch(db_url: str, query: str, table: str | None = None) -> list[asyncpg.Record]:
     parsed = urlparse(db_url)
     sockdir = parse_qs(parsed.query)["host"][0]
     dbname = parsed.path.lstrip("/")
@@ -92,7 +141,9 @@ async def _fetch(db_url: str, query: str) -> list[asyncpg.Record]:
         host=sockdir, user=parsed.username or "postgres", database=dbname
     )
     try:
-        return await conn.fetch(query)
+        if table is None:
+            return await conn.fetch(query)
+        return await conn.fetch(query, table)
     finally:
         await conn.close()
 
@@ -113,11 +164,31 @@ async def _enum_types(db_url: str) -> set[str]:
     return {row["typname"] for row in rows}
 
 
+async def _table_columns(db_url: str, table: str) -> set[str]:
+    rows = await _fetch(
+        db_url,
+        "SELECT column_name FROM information_schema.columns "
+        "WHERE table_schema = 'public' AND table_name = $1",
+        table,
+    )
+    return {row["column_name"] for row in rows}
+
+
+async def _assert_columns(db_url: str) -> None:
+    for table, expected in EXPECTED_COLUMNS.items():
+        actual = await _table_columns(db_url, table)
+        missing, extra = expected - actual, actual - expected
+        assert actual == expected, f"{table}: missing={missing}, extra={extra}"
+    # Explicit regression assertion (C1): assignments.created_at must exist.
+    assert "created_at" in await _table_columns(db_url, "assignments")
+
+
 async def test_migration_round_trip(migration_db_url: str) -> None:
     up = _run_alembic(migration_db_url, "upgrade", "head")
     assert up.returncode == 0, up.stderr
     assert await _public_tables(migration_db_url) == SPEC_TABLES | {"alembic_version"}
     assert await _enum_types(migration_db_url) == SPEC_ENUMS
+    await _assert_columns(migration_db_url)
 
     down = _run_alembic(migration_db_url, "downgrade", "base")
     assert down.returncode == 0, down.stderr
@@ -130,3 +201,4 @@ async def test_migration_round_trip(migration_db_url: str) -> None:
     assert up_again.returncode == 0, up_again.stderr
     assert await _public_tables(migration_db_url) == SPEC_TABLES | {"alembic_version"}
     assert await _enum_types(migration_db_url) == SPEC_ENUMS
+    await _assert_columns(migration_db_url)
