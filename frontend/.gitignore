@@ -5,4 +5,5 @@ node_modules/
 /.vite
 /.env
 /.env.*
+!/.env.example
 vite.config.ts.timestamp-*

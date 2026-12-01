@@ -32,7 +32,8 @@
  *   app/api/v1/ai.py        — POST /ai/suggest (public, 3/day per IP) and
  *                              POST /rooms/{code}/ai-suggest (room, 3/day
  *                              free / 30/day paid). Both answer the envelope
- *                              {"ideas": [...]}; 429 {"detail":
+ *                              {"ideas": [...]}; every idea carries the
+ *                              server-built ozon_url/wb_url; 429 {"detail":
  *                              "rate_limited","limit","retry_after_seconds"}.
  *   app/api/v1/push.py      — GET /push/vapid-key ("" = push disabled),
  *                              POST /push/subscribe, DELETE /push/subscribe.
@@ -577,11 +578,18 @@ export interface AiSuggestRequest {
 	budget_max: number;
 }
 
+/**
+ * One validated idea. `ozon_url`/`wb_url` are built SERVER-side from
+ * `search_query` (ai_concierge._finalize) — model-suggested links are
+ * ignored, so these two keys are always present on every idea.
+ */
 export interface AiIdea {
 	title: string;
 	why_fits: string;
 	estimated_price_rub: number;
 	search_query: string;
+	ozon_url: string;
+	wb_url: string;
 }
 
 /** Both AI endpoints answer in the envelope {"ideas": [...]} (exactly 5). */

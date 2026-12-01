@@ -9,6 +9,28 @@
 		<!-- Matches manifest.json theme_color (midnight_velvet base). -->
 		<meta name="theme-color" content="#04060A" />
 		<meta name="description" content="Wenyro — тайный Санта для команд, друзей и семей" />
+		<script>
+			/* FOUC fix (Stage 13, carried from the Stage 12 known issue): apply
+			   the saved theme BEFORE first paint so a light-theme user never
+			   sees the midnight_velvet flash. Runs inline in <head>, before the
+			   client-only SvelteKit bundle hydrates; invalid/corrupt values are
+			   ignored and the midnight_velvet default above stays in effect. */
+			(function () {
+				try {
+					var saved = localStorage.getItem('wenyro_theme');
+					if (
+						saved === 'midnight_velvet' ||
+						saved === 'frosted_porcelain' ||
+						saved === 'nordic_pine' ||
+						saved === 'cupid_rose'
+					) {
+						document.documentElement.dataset.theme = saved;
+					}
+				} catch (error) {
+					/* storage blocked (private mode) — keep the default theme */
+				}
+			})();
+		</script>
 		%sveltekit.head%
 	</head>
 	<body data-sveltekit-preload-data="hover">

@@ -1,8 +1,9 @@
 # Wenyro frontend
 
-SvelteKit 2 + Svelte 5 (runes) scaffold for the Wenyro Secret Santa app:
-strict token design system (4 themes), snow canvas, PWA and Telegram Mini
-App auto-login. Stage 12 scope — pages arrive in later stages.
+SvelteKit 2 + Svelte 5 (runes) app for the Wenyro Secret Santa service:
+strict token design system (4 themes), snow canvas, PWA, Telegram Mini App
+auto-login. Stage 13 adds the main page, `/ai-gifts`, the `/me` profile and
+the compliance footer with `/legal/*` pages.
 
 ## Stack
 
@@ -38,8 +39,24 @@ npm run dev     # dev server with /api, /uploads, /ws proxied to :8000
   Stage 12 choice).
 - **API contract**: `src/lib/api.ts` mirrors the backend routes verbatim
   (read from `backend/app/api/v1/*.py` + `schemas/*.py`), including the
-  `{ "ideas": [...] }` envelope, 402 (`required_plan`), 409 with string OR
-  object `detail`, 429 (`retry_after_seconds`) and FastAPI 422 shapes.
+  `{ "ideas": [...] }` envelope with server-built `ozon_url`/`wb_url`,
+  402 (`required_plan`), 409 with string OR object `detail`, 429
+  (`retry_after_seconds`) and FastAPI 422 shapes.
+- **My rooms**: the backend has no "my rooms" endpoint, so `/me` lists
+  room codes remembered locally (`src/lib/myRooms.svelte.ts`, localStorage;
+  recorded on room create/join) with an honest device-local caption. The
+  room page (`GET /rooms/{code}`) stays the source of truth for live data.
+- **Theme flash**: an inline pre-render script in `src/app.html` applies
+  the saved theme before first paint (FOUC fix for the light theme).
+
+## Environment
+
+Build-time public config lives in `.env` (see `.env.example`):
+
+- `VITE_BOT_USERNAME` — the Telegram bot username used to build the
+  `/me` account-linking deep link `https://t.me/<bot>?start=link_<token>`.
+  The backend's `link-token` response carries only the token, so the
+  username must be mirrored here. Default: `wenyro_bot`.
 
 ## Deploy
 
