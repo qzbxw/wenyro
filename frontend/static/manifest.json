@@ -1,0 +1,21 @@
+{
+	"name": "Wenyro",
+	"short_name": "Wenyro",
+	"description": "Тайный Санта для команд, друзей и семей",
+	"lang": "ru",
+	"id": "/",
+	"start_url": "/",
+	"scope": "/",
+	"display": "standalone",
+	"orientation": "portrait",
+	"background_color": "#04060A",
+	"theme_color": "#04060A",
+	"icons": [
+		{
+			"src": "/icon.svg",
+			"sizes": "any",
+			"type": "image/svg+xml",
+			"purpose": "any maskable"
+		}
+	]
+}

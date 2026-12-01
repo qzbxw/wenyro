@@ -1,0 +1,160 @@
+/*
+ * Wenyro design system — Stage 12 (brief section 0.1, values VERBATIM).
+ *
+ * Rules:
+ * - Components use ONLY these CSS custom properties, either directly or
+ *   through the Tailwind utilities mapped in @theme below (bg-surface,
+ *   text-secondary, border-subtle, bg-accent, rounded-card, font-mono …).
+ *   No hardcoded colors anywhere outside this file.
+ * - Theme switching is data-theme on <html> (theme.svelte.ts) — instant,
+ *   no reload.
+ * - Base grid: 4px (Tailwind's 0.25rem steps = 8/12/16/24/32).
+ * - Mobile container: max-w-[480px] (Telegram Mini App); desktop md:max-w-[1040px].
+ */
+
+@import 'tailwindcss';
+
+/* Self-hosted fonts (offline/PWA-safe, no runtime Google Fonts round-trip):
+   Plus Jakarta Sans 500–800 with the Cyrillic subset, JetBrains Mono for
+   room codes and money amounts. */
+@import '@fontsource/plus-jakarta-sans/500.css';
+@import '@fontsource/plus-jakarta-sans/600.css';
+@import '@fontsource/plus-jakarta-sans/700.css';
+@import '@fontsource/plus-jakarta-sans/800.css';
+@import '@fontsource/jetbrains-mono/400.css';
+@import '@fontsource/jetbrains-mono/600.css';
+
+/* ==========================================================================
+ * 1. The four themes (brief 0.1, verbatim tokens)
+ * ========================================================================== */
+
+:root,
+[data-theme='midnight_velvet'] {
+	/* AMOLED Dark — the product default. */
+	--bg-base: #04060a;
+	--bg-surface: #0b0f19;
+	--bg-elevated: #131a2b;
+	--border-subtle: rgba(255, 255, 255, 0.08);
+	--text-primary: #f8fafc;
+	--text-secondary: #94a3b8;
+	--accent-primary: #e11d48; /* CTA */
+	--accent-gold: #f5b041; /* premium / Cupid */
+	--accent-success: #10b981;
+	/* Derived helpers (defined only here, so no component invents a color):
+	   readable text on the accent + the SnowCanvas flake tint per theme. */
+	--accent-contrast: #ffffff;
+	--snow-rgb: 248, 250, 252;
+}
+
+[data-theme='frosted_porcelain'] {
+	/* Snow White Light */
+	--bg-base: #f6f8fc;
+	--bg-surface: #ffffff;
+	--bg-elevated: #edf2f7;
+	--border-subtle: rgba(15, 23, 42, 0.08);
+	--text-primary: #0f172a;
+	--text-secondary: #64748b;
+	--accent-primary: #be123c;
+	--accent-gold: #b45309;
+	--accent-success: #059669;
+	--accent-contrast: #ffffff;
+	/* Slate flakes: white snow would vanish on a snow-white background. */
+	--snow-rgb: 71, 85, 105;
+}
+
+[data-theme='nordic_pine'] {
+	/* text/border as midnight_velvet (brief). */
+	--bg-base: #040c09;
+	--bg-surface: #0a1913;
+	--bg-elevated: #112820;
+	--border-subtle: rgba(255, 255, 255, 0.08);
+	--text-primary: #f8fafc;
+	--text-secondary: #94a3b8;
+	--accent-primary: #10b981;
+	--accent-gold: #fbbf24;
+	--accent-success: #10b981;
+	/* Dark text on the green CTA (white on #10b981 fails contrast). */
+	--accent-contrast: #040c09;
+	--snow-rgb: 224, 242, 234;
+}
+
+[data-theme='cupid_rose'] {
+	/* text/border as midnight_velvet (brief). */
+	--bg-base: #0c0509;
+	--bg-surface: #190b14;
+	--bg-elevated: #26111f;
+	--border-subtle: rgba(255, 255, 255, 0.08);
+	--text-primary: #f8fafc;
+	--text-secondary: #94a3b8;
+	--accent-primary: #fb7185;
+	--accent-gold: #fde047;
+	--accent-success: #10b981;
+	/* Dark text on the light-pink CTA. */
+	--accent-contrast: #0c0509;
+	--snow-rgb: 253, 235, 244;
+}
+
+/* ==========================================================================
+ * 2. Tailwind v4 mapping: utilities resolve to the vars above, so a
+ *    data-theme switch restyles every utility-class consumer at runtime.
+ *    (`inline` = utilities embed the var() reference itself.)
+ * ========================================================================== */
+
+@theme inline {
+	--color-base: var(--bg-base);
+	--color-surface: var(--bg-surface);
+	--color-elevated: var(--bg-elevated);
+	--color-subtle: var(--border-subtle);
+	--color-primary: var(--text-primary);
+	--color-secondary: var(--text-secondary);
+	--color-accent: var(--accent-primary);
+	--color-gold: var(--accent-gold);
+	--color-success: var(--accent-success);
+	--color-on-accent: var(--accent-contrast);
+
+	--radius-card: 20px;
+	--radius-btn: 14px;
+	--radius-input: 12px;
+	--radius-pill: 9999px;
+
+	--font-sans: 'Plus Jakarta Sans', ui-sans-serif, system-ui, sans-serif;
+	--font-mono: 'JetBrains Mono', ui-monospace, monospace;
+}
+
+/* ==========================================================================
+ * 3. Base layer
+ * ========================================================================== */
+
+@layer base {
+	/* The root background sits BEHIND the fixed SnowCanvas (-z-10):
+	   painting it on <html> keeps the canvas visible above the backdrop
+	   while normal content stays above the canvas. */
+	html {
+		background-color: var(--bg-base);
+		color-scheme: dark;
+	}
+
+	html[data-theme='frosted_porcelain'] {
+		color-scheme: light;
+	}
+
+	body {
+		font-family: var(--font-sans);
+		/* The loaded weights start at 500 — nothing below that is requested. */
+		font-weight: 500;
+		color: var(--text-primary);
+		-webkit-font-smoothing: antialiased;
+		text-rendering: optimizeLegibility;
+	}
+
+	:focus-visible {
+		outline: 2px solid var(--accent-primary);
+		outline-offset: 2px;
+	}
+
+	/* Brief: room codes and money amounts use JetBrains Mono — exposed both
+	   as the font-mono utility and as the .mono class. */
+	.mono {
+		font-family: var(--font-mono);
+	}
+}
