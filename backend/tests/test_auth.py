@@ -230,6 +230,54 @@ async def test_me_get_and_patch(client) -> None:
         assert email_patched.json()["email"] == "pete@example.com"
 
 
+async def test_me_patch_explicit_null_not_null_fields_422(client) -> None:
+    async with client() as ac:
+        created = await ac.post(
+            "/api/v1/auth/web-guest", json={"display_name": "Null Nate"}
+        )
+        assert created.status_code == 200
+        assert (await ac.patch(
+            "/api/v1/auth/me", json={"display_name": None}
+        )).status_code == 422
+        assert (await ac.patch(
+            "/api/v1/auth/me", json={"avatar_url": None}
+        )).status_code == 422
+
+
+async def test_me_patch_null_birthday_and_email_ok(client) -> None:
+    async with client() as ac:
+        created = await ac.post(
+            "/api/v1/auth/web-guest", json={"display_name": "Nullable Nia"}
+        )
+        assert created.status_code == 200
+        assert (await ac.patch(
+            "/api/v1/auth/me", json={"birthday": "1990-01-01", "email": "nia@x.io"}
+        )).status_code == 200
+        nulled = await ac.patch(
+            "/api/v1/auth/me", json={"birthday": None, "email": None}
+        )
+        assert nulled.status_code == 200
+        assert nulled.json()["birthday"] is None
+        assert nulled.json()["email"] is None
+        me = await ac.get("/api/v1/auth/me")
+        assert me.json()["birthday"] is None
+        assert me.json()["email"] is None
+
+
+async def test_me_patch_absent_keys_unchanged(client) -> None:
+    async with client() as ac:
+        created = await ac.post(
+            "/api/v1/auth/web-guest", json={"display_name": "Absent Amy"}
+        )
+        assert created.status_code == 200
+        patched = await ac.patch("/api/v1/auth/me", json={})
+        assert patched.status_code == 200
+        me = await ac.get("/api/v1/auth/me")
+        assert me.json()["display_name"] == "Absent Amy"
+        assert me.json()["birthday"] is None
+        assert me.json()["email"] is None
+
+
 async def test_me_requires_auth(client) -> None:
     async with client() as ac:
         assert (await ac.get("/api/v1/auth/me")).status_code == 401

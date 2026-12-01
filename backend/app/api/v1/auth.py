@@ -3,7 +3,7 @@
 from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from redis.asyncio import Redis
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -39,6 +39,15 @@ class UserUpdate(BaseModel):
     avatar_url: str | None = None
     birthday: date | None = None
     email: str | None = None
+
+    @model_validator(mode="after")
+    def reject_explicit_null_for_not_null_columns(self) -> "UserUpdate":
+        # display_name / avatar_url are NOT NULL in users; an explicit JSON
+        # null would blow up at commit with a 500, so reject it here (422).
+        for field in ("display_name", "avatar_url"):
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"{field} cannot be null")
+        return self
 
 
 def _set_auth_cookie(response: Response, token: str) -> None:
