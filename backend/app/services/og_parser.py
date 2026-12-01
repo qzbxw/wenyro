@@ -186,18 +186,20 @@ async def parse_url(
     ) as client:
         try:
             response = await client.get(url)
-            for _ in range(MAX_REDIRECTS):
-                if response.is_redirect:
-                    location = response.headers.get("location", "")
-                    next_url = urljoin(str(response.url), location)
-                    hop = urlparse(next_url)
-                    if hop.scheme not in ("http", "https"):
-                        return {"parsed": False, "reason": "bad_redirect_scheme"}
-                    await check_host(hop.hostname or "")
-                    response = await client.get(next_url)
-                else:
-                    break
-            else:
+            followed = 0
+            while response.is_redirect and followed < MAX_REDIRECTS:
+                followed += 1
+                location = response.headers.get("location", "")
+                next_url = urljoin(str(response.url), location)
+                hop = urlparse(next_url)
+                if hop.scheme not in ("http", "https"):
+                    return {"parsed": False, "reason": "bad_redirect_scheme"}
+                await check_host(hop.hostname or "")
+                response = await client.get(next_url)
+            # Up to MAX_REDIRECTS redirects followed; a chain ending in a
+            # normal response is parsed here. A redirect that would be hop
+            # MAX_REDIRECTS+1 is refused (not silently dropped).
+            if response.is_redirect:
                 return {"parsed": False, "reason": "too_many_redirects"}
         except BlockedHost:
             return {"parsed": False, "reason": "blocked_host"}

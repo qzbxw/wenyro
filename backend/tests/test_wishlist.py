@@ -609,3 +609,218 @@ async def test_wishlist_crud_unauthenticated_401(client):
             await ac.delete(f"/api/v1/wishlist/{uuid.uuid4()}")
         ).status_code == 401
 
+
+# ---------------------------------------------------------------------------
+# 4. Fix round 1 regressions
+# ---------------------------------------------------------------------------
+
+
+async def test_patch_explicit_null_not_null_fields_422(client):
+    """Fix round 1 #1: {"title": null} / {"sort_order": null} -> 422, not 500."""
+    token = await _guest(client)
+    async with client() as ac:
+        created = (
+            await ac.post(
+                "/api/v1/wishlist", json={"title": "Есть"}, headers=_h(token)
+            )
+        ).json()
+        resp_title = await ac.patch(
+            f"/api/v1/wishlist/{created['item_id']}",
+            json={"title": None},
+            headers=_h(token),
+        )
+        resp_order = await ac.patch(
+            f"/api/v1/wishlist/{created['item_id']}",
+            json={"sort_order": None},
+            headers=_h(token),
+        )
+    assert resp_title.status_code == 422
+    assert resp_order.status_code == 422
+
+
+async def test_patch_null_clears_nullable_fields(client):
+    """Nullable columns accept null and clear; NOT NULL title survives."""
+    token = await _guest(client)
+    async with client() as ac:
+        created = (
+            await ac.post(
+                "/api/v1/wishlist",
+                json={
+                    "title": "Товар",
+                    "url": "https://shop.example/p/9",
+                    "price_rub": 2500,
+                    "image_url": "/uploads/abc.webp",
+                    "comment": "заметка",
+                },
+                headers=_h(token),
+            )
+        ).json()
+        resp = await ac.patch(
+            f"/api/v1/wishlist/{created['item_id']}",
+            json={"url": None, "price_rub": None, "image_url": None, "comment": None},
+            headers=_h(token),
+        )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["url"] is None
+    assert body["price_rub"] is None
+    assert body["image_url"] is None
+    assert body["comment"] is None
+    assert body["title"] == "Товар"  # NOT NULL field untouched
+
+
+async def test_parse_url_three_redirect_chain_ending_200_is_parsed(
+    client, og_transport_override, fake_dns
+):
+    """Fix round 1 #2: exactly 3 redirects ending in 200 HTML must parse."""
+    token = await _guest(client)
+    html = '<html><head><meta property="og:title" content="Final"></head></html>'
+    responses = iter(
+        [
+            httpx.Response(302, headers={"location": "http://shop.example/r2"}),
+            httpx.Response(302, headers={"location": "http://shop.example/r3"}),
+            httpx.Response(302, headers={"location": "http://shop.example/final"}),
+            httpx.Response(200, text=html, headers={"content-type": "text/html"}),
+        ]
+    )
+
+    async def handler(request):
+        return next(responses)
+
+    calls, cleanup = og_transport_override(handler)
+    fake_dns()
+    try:
+        resp = await _parse(client, token, "http://shop.example/start")
+    finally:
+        cleanup()
+    body = resp.json()
+    assert body["parsed"] is True, body
+    assert body["title"] == "Final"
+    assert len(calls) == 4  # start + 3 followed redirects
+
+
+async def test_parse_url_fourth_redirect_refused(
+    client, og_transport_override, fake_dns
+):
+    """A 4th redirect (would exceed MAX_REDIRECTS=3) is still refused."""
+    token = await _guest(client)
+    responses = iter(
+        [
+            httpx.Response(302, headers={"location": "http://shop.example/r2"}),
+            httpx.Response(302, headers={"location": "http://shop.example/r3"}),
+            httpx.Response(302, headers={"location": "http://shop.example/r4"}),
+            httpx.Response(302, headers={"location": "http://shop.example/r5"}),
+        ]
+    )
+
+    async def handler(request):
+        return next(responses)
+
+    calls, cleanup = og_transport_override(handler)
+    fake_dns()
+    try:
+        resp = await _parse(client, token, "http://shop.example/start")
+    finally:
+        cleanup()
+    assert resp.json() == {"parsed": False, "reason": "too_many_redirects"}
+    assert len(calls) == 4
+
+
+async def test_create_javascript_url_422(client):
+    """Fix round 1 #3: arbitrary schemes must not be storable."""
+    token = await _guest(client)
+    async with client() as ac:
+        resp = await ac.post(
+            "/api/v1/wishlist",
+            json={"title": "XSS", "url": "javascript:alert(1)"},
+            headers=_h(token),
+        )
+    assert resp.status_code == 422
+
+
+async def test_create_image_url_uploads_path_ok_data_scheme_422(client):
+    token = await _guest(client)
+    async with client() as ac:
+        ok = await ac.post(
+            "/api/v1/wishlist",
+            json={"title": "Наше фото", "image_url": "/uploads/abc123.webp"},
+            headers=_h(token),
+        )
+        bad = await ac.post(
+            "/api/v1/wishlist",
+            json={"title": "Data URI", "image_url": "data:image/png;base64,AAAA"},
+            headers=_h(token),
+        )
+        relative = await ac.post(
+            "/api/v1/wishlist",
+            json={"title": "Другой путь", "image_url": "/etc/passwd"},
+            headers=_h(token),
+        )
+    assert ok.status_code == 201, ok.text
+    assert ok.json()["image_url"] == "/uploads/abc123.webp"
+    assert bad.status_code == 422
+    assert relative.status_code == 422
+
+
+async def test_patch_non_http_url_422(client):
+    token = await _guest(client)
+    async with client() as ac:
+        created = (
+            await ac.post(
+                "/api/v1/wishlist", json={"title": "Товар"}, headers=_h(token)
+            )
+        ).json()
+        resp = await ac.patch(
+            f"/api/v1/wishlist/{created['item_id']}",
+            json={"url": "ftp://files.example/pub/x"},
+            headers=_h(token),
+        )
+    assert resp.status_code == 422
+
+
+async def test_upload_oversized_content_length_413_early(client):
+    """Fix round 1 #4: Content-Length over the limit -> 413 before the
+    multipart parser runs (no file may be written)."""
+    token = await _guest(client)
+    uploads = Path(tempfile.gettempdir()) / "wenyro_uploads"
+    before = set(uploads.iterdir()) if uploads.is_dir() else set()
+    oversized = b"x" * (storage_service.MAX_UPLOAD_BYTES + 256 * 1024)
+    async with client() as ac:
+        resp = await ac.post(
+            "/api/v1/wishlist/upload-image",
+            files=_files(oversized),
+            headers=_h(token),
+        )
+    assert resp.status_code == 413
+    after = set(uploads.iterdir()) if uploads.is_dir() else set()
+    assert after == before  # endpoint never ran
+
+
+async def test_upload_chunked_oversized_413(client):
+    """Chunked body (no Content-Length) is still aborted at the limit."""
+    token = await _guest(client)
+    oversized = storage_service.MAX_UPLOAD_BYTES + 256 * 1024
+    boundary = "wenyrobounary7381"
+
+    async def body_chunks():
+        # First chunk: multipart part headers + some bytes; second chunk: the
+        # rest — together far over the limit, sent without Content-Length.
+        yield (
+            f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="file"; filename="big.png"\r\n'
+            "Content-Type: image/png\r\n\r\n"
+        ).encode() + b"x" * (64 * 1024)
+        yield b"x" * (oversized - 64 * 1024) + f"\r\n--{boundary}--\r\n".encode()
+
+    async with client() as ac:
+        resp = await ac.post(
+            "/api/v1/wishlist/upload-image",
+            content=body_chunks(),
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": f"multipart/form-data; boundary={boundary}",
+            },
+        )
+    assert resp.status_code == 413
+
+

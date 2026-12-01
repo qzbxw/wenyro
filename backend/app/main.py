@@ -11,6 +11,88 @@ from app.core.database import dispose_engine
 from app.core.redis import close_redis
 from app.services import storage
 
+UPLOAD_LIMIT_SLACK_BYTES = 64 * 1024  # multipart boundary/part-header overhead
+
+
+class UploadSizeLimitMiddleware:
+    """Early body-size guard for POST /api/v1/wishlist/upload-image.
+
+    Why: the multipart parser spools the entire body before the endpoint's
+    size check runs, so without this guard an authenticated client can push
+    arbitrarily many bytes into the parser (bandwidth + spool DoS). Layers:
+
+    1. Content-Length known and > limit -> immediate 413; the body is never
+       read and the route handler never runs.
+    2. Otherwise this middleware reads the body itself with a hard byte cap
+       (it is the only reader): over the limit -> 413 and the app/router are
+       never invoked (nothing reaches the multipart parser); under the limit
+       -> the buffered body is replayed to the app verbatim. This also covers
+       chunked requests without Content-Length. The cap is
+       MAX_UPLOAD_BYTES + slack for multipart boundary/part-header overhead;
+       the exact 5 MiB file limit is enforced afterwards by the endpoint's
+       streaming read.
+    """
+
+    PROTECTED = ("/api/v1/wishlist/upload-image",)
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if (
+            scope["type"] != "http"
+            or scope.get("method") != "POST"
+            or scope.get("path") not in self.PROTECTED
+        ):
+            await self.app(scope, receive, send)
+            return
+
+        limit = storage.MAX_UPLOAD_BYTES + UPLOAD_LIMIT_SLACK_BYTES
+        headers = dict(scope.get("headers") or [])
+        content_length = headers.get(b"content-length")
+        if content_length is not None and int(content_length.decode()) > limit:
+            await self._413(scope, receive, send)
+            return
+
+        buffered: list[dict] = []
+        total = 0
+        over_limit = False
+        while True:
+            message = await receive()
+            if message["type"] != "http.request":
+                buffered.append(message)
+                continue
+            body = message.get("body", b"")
+            total += len(body)
+            if total > limit:
+                # Stop reading: the app is never invoked, the rest of the
+                # request stream is left unconsumed (server closes it).
+                over_limit = True
+                break
+            buffered.append(message)
+            if not message.get("more_body"):
+                break
+        if over_limit:
+            await self._413(scope, receive, send)
+            return
+
+        replay = list(buffered)
+
+        async def replay_receive():
+            if replay:
+                return replay.pop(0)
+            return await receive()
+
+        await self.app(scope, replay_receive, send)
+
+    @staticmethod
+    async def _413(scope, receive, send) -> None:
+        from starlette.responses import JSONResponse
+
+        await JSONResponse({"detail": "file_too_large"}, status_code=413)(
+            scope, receive, send
+        )
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -22,6 +104,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 def create_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(title="Wenyro API", version="0.1.0", lifespan=lifespan)
+    # CORS outermost so its headers also wrap the size-guard's 413 responses.
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
@@ -29,6 +112,7 @@ def create_app() -> FastAPI:
         allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type"],
     )
+    app.add_middleware(UploadSizeLimitMiddleware)
     app.include_router(api_router, prefix="/api/v1")
     # Local fallback mode only: serve the uploads dir. In S3 mode the bucket
     # is the public source and no /uploads mount exists.

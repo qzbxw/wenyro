@@ -88,8 +88,20 @@ async def upload_image(
     file: UploadFile,
     user: User = Depends(get_current_user),
 ) -> dict:
-    content = await file.read(storage.MAX_UPLOAD_BYTES + 1)
-    url = storage.save_upload(content, file.content_type, file.filename)
+    # The early body guard lives in the ASGI middleware (app/main.py,
+    # UploadSizeLimitMiddleware), which buffers/counts the body itself before
+    # the app runs. This streaming read is the second layer: it enforces the
+    # exact 5 MiB file limit (the middleware threshold includes slack for
+    # multipart overhead) and caps endpoint memory.
+    content = bytearray()
+    while True:
+        chunk = await file.read(64 * 1024)
+        if not chunk:
+            break
+        content += chunk
+        if len(content) > storage.MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="file_too_large")
+    url = storage.save_upload(bytes(content), file.content_type, file.filename)
     return {"url": url}
 
 
