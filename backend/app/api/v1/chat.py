@@ -38,6 +38,7 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.rooms import _get_room_or_404, _participant_or_none
+from app.core import database
 from app.core.database import get_db
 from app.core.redis import get_redis
 from app.core.security import COOKIE_NAME, decode_jwt, get_current_user
@@ -51,6 +52,7 @@ ws_router = APIRouter(tags=["chat"])
 
 MAX_BODY_LEN = 2000
 UPLOAD_PREFIX = "/uploads/"
+MAX_IMAGE_URL_LEN = 512  # chat_messages.image_url column width
 WS_CLOSE_UNAUTHENTICATED = 4401
 WS_CLOSE_FORBIDDEN = 4403
 WS_CLOSE_INVALID = 4400
@@ -154,6 +156,14 @@ async def _load_thread_ctx(
 
 def _unread_condition(my_role: str):
     return (ChatMessage.sender_role != my_role) & (ChatMessage.read_at.is_(None))
+
+
+class WsIdentity(NamedTuple):
+    """Role data extracted from the short auth session; detached-safe."""
+
+    my_role: str
+    participant_id: uuid.UUID
+    cards: dict[str, dict]
 
 
 # --- REST -------------------------------------------------------------------
@@ -329,26 +339,38 @@ async def chat_socket(
     websocket: WebSocket,
     thread_id: uuid.UUID,
     access_token: Annotated[str | None, Query()] = None,
-    db: AsyncSession = Depends(get_db),
     redis_client: Redis = Depends(get_redis),
 ) -> None:
-    # Browsers cannot set headers on WS, so accept the token from the query
-    # string; the auth cookie is equally valid.
+    """WS loop with NO connection-scoped DB session.
+
+    A FastAPI `Depends(get_db)` here would keep one pooled connection checked
+    out (idle in transaction) for the whole socket lifetime — 15 idle sockets
+    drain the entire pool and wedge the backend. Instead: a SHORT session for
+    auth + membership (closed before accept), then the receive loop runs with
+    nothing checked out; each persisted message opens its own short session.
+    The factory is read via the `database` module attribute so test overrides
+    apply.
+    """
     token = access_token or websocket.cookies.get(COOKIE_NAME)
     sub = decode_jwt(token) if token else None
-    user: User | None = None
-    if sub:
-        try:
-            user = await db.get(User, uuid.UUID(sub))
-        except ValueError:
-            user = None
-    if user is None:
-        await websocket.close(code=WS_CLOSE_UNAUTHENTICATED)
-        return
-    ctx = await _load_thread_ctx(db, thread_id, user)
-    if ctx is None or ctx.my_role is None:
-        await websocket.close(code=WS_CLOSE_FORBIDDEN)
-        return
+    # Short session #1: auth + membership. Any transaction it opens is
+    # released when the block exits.
+    async with database.async_session_factory() as db:
+        user: User | None = None
+        if sub:
+            try:
+                user = await db.get(User, uuid.UUID(sub))
+            except ValueError:
+                user = None
+        if user is None:
+            await websocket.close(code=WS_CLOSE_UNAUTHENTICATED)
+            return
+        ctx = await _load_thread_ctx(db, thread_id, user)
+        if ctx is None or ctx.my_role is None:
+            await websocket.close(code=WS_CLOSE_FORBIDDEN)
+            return
+        identity = WsIdentity(my_role=ctx.my_role, participant_id=ctx.me.id, cards=ctx.cards)
+    # Nothing is checked out from here on while the socket idles.
 
     await websocket.accept()
     pubsub = await chat_hub.subscribe(redis_client, thread_id)
@@ -356,7 +378,7 @@ async def chat_socket(
     # live, so anything published from now on is guaranteed to arrive.
     await websocket.send_json({"type": "ready"})
 
-    pump = asyncio.create_task(_pump(pubsub, websocket, ctx.my_role))
+    pump = asyncio.create_task(_pump(pubsub, websocket, identity.my_role))
     try:
         while True:
             try:
@@ -371,7 +393,7 @@ async def chat_socket(
                 return
             if data["type"] == "typing":
                 await chat_hub.publish(
-                    redis_client, thread_id, {"type": "typing", "role": ctx.my_role}
+                    redis_client, thread_id, {"type": "typing", "role": identity.my_role}
                 )
                 continue
             body = data.get("body")
@@ -390,21 +412,28 @@ async def chat_socket(
             if image_url is not None and not image_url.startswith(UPLOAD_PREFIX):
                 await websocket.close(code=WS_CLOSE_INVALID)
                 return
+            if image_url is not None and len(image_url) > MAX_IMAGE_URL_LEN:
+                # Column width (String(512)): reject BEFORE persistence so the
+                # socket closes 4400 instead of dying on a DBAPIError.
+                await websocket.close(code=WS_CLOSE_INVALID)
+                return
             message = ChatMessage(
                 thread_id=thread_id,
-                sender_role=ctx.my_role,
-                sender_participant_id=ctx.me.id,
+                sender_role=identity.my_role,
+                sender_participant_id=identity.participant_id,
                 body=body or "",
                 image_url=image_url,
             )
-            db.add(message)
-            await db.commit()
-            await db.refresh(message)  # server-default created_at
+            # Short session #2: persist one message, release immediately.
+            async with database.async_session_factory() as msg_db:
+                msg_db.add(message)
+                await msg_db.commit()
+                await msg_db.refresh(message)  # server-default created_at
             # Both per-recipient views are computed with DB access and
             # published together; each connected pump forwards only the
             # recipient's own view (see _pump).
             views = {
-                role: _serialize_message(role, message, ctx.cards[message.sender_role])
+                role: _serialize_message(role, message, identity.cards[message.sender_role])
                 for role in ("santa", "giftee")
             }
             await chat_hub.publish(

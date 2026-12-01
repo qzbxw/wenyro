@@ -8,6 +8,7 @@ connections are never reused across event loops.
 
 import asyncio
 import json
+import threading
 import time
 import uuid
 from dataclasses import dataclass
@@ -60,16 +61,39 @@ def ws_database(_app):
     session loop cannot be reused there ("attached to a different loop").
     NullPool checks out a fresh connection per use and closes it on return,
     making the app's DB access safe from any loop.
+
+    The NullPool subclass also COUNTS live checkouts (the equivalent of
+    pg_stat_activity / pool.checkedout for a real pool), which the
+    pool-exhaustion regression test asserts against.
+
+    Yields (database module, counter dict with keys out/max/checkouts).
     """
     from app.core import database
 
     orig_engine, orig_factory = database.engine, database.async_session_factory
-    new_engine = create_async_engine(orig_engine.url, poolclass=NullPool)
+    counter = {"out": 0, "max": 0, "checkouts": 0}
+
+    class CountingNullPool(NullPool):
+        def _do_get(self):
+            counter["out"] += 1
+            counter["checkouts"] += 1
+            counter["max"] = max(counter["max"], counter["out"])
+            try:
+                return super()._do_get()
+            except BaseException:
+                counter["out"] -= 1
+                raise
+
+        def _do_return_conn(self, record):
+            counter["out"] -= 1
+            super()._do_return_conn(record)
+
+    new_engine = create_async_engine(orig_engine.url, poolclass=CountingNullPool)
     database.engine = new_engine
     database.async_session_factory = async_sessionmaker(
         new_engine, expire_on_commit=False
     )
-    yield database
+    yield database, counter
     database.engine, database.async_session_factory = orig_engine, orig_factory
     asyncio.run(new_engine.dispose())
 
@@ -510,6 +534,7 @@ async def test_ws_invalid_payloads_rejected_without_persist(
         {"type": "message", "body": "x" * 2001},
         {"type": "message", "image_url": "http://evil.example/x.webp"},
         {"type": "message", "image_url": "/not-uploads/x.webp"},
+        {"type": "message", "image_url": "/uploads/" + "a" * 512},  # > col width 512
         {"type": "message", "body": 42},
         {"type": "unknown"},
     ]
@@ -529,6 +554,57 @@ async def test_ws_invalid_payloads_rejected_without_persist(
         )
     ).scalar_one()
     assert count == 0
+
+
+async def test_ws_idle_sockets_hold_no_db_checkout(
+    _app, client, db_session, fake_redis, ws_database
+) -> None:
+    """I-1 regression: idle WS sockets must hold NO pooled DB connection.
+
+    16 concurrent sockets (more than the production pool 5+10) stay open and
+    idle; a checkout-counting pool must show 0 live connections while they
+    idle, and REST /health (which needs a DB checkout) must succeed
+    concurrently. Before the fix every idle socket held one connection
+    ("idle in transaction"), so 15+ sockets exhausted the pool.
+    """
+    _database, counter = ws_database
+    pair = await _drawn_pair(client, db_session)
+    url = f"/ws/chat/{pair.thread_id}?access_token={pair.token[pair.giver_pid]}"
+    n_sockets = 16
+    ready: list[bool] = []
+    close_evt = threading.Event()
+
+    def sock_job() -> None:
+        with TestClient(_app).websocket_connect(url) as ws:
+            ws.receive_json()  # ready
+            ready.append(True)
+            assert close_evt.wait(30)  # stay idle (open) until told to close
+
+    tasks = [
+        asyncio.create_task(anyio.to_thread.run_sync(sock_job))
+        for _ in range(n_sockets)
+    ]
+    deadline = time.monotonic() + WS_JOB_TIMEOUT
+    while len(ready) < n_sockets:
+        assert time.monotonic() < deadline, f"only {len(ready)} sockets became ready"
+        await asyncio.sleep(0.01)
+
+    # All 16 sockets open and idle: no connection may be checked out.
+    assert counter["out"] == 0, counter
+
+    # A DB-touching REST request must succeed concurrently.
+    async with client() as ac:
+        health = await ac.get("/api/v1/health")
+    assert health.status_code == 200, health.text
+    assert health.json()["db"] is True
+
+    close_evt.set()
+    await asyncio.wait_for(asyncio.gather(*tasks), timeout=WS_JOB_TIMEOUT)
+    assert counter["out"] == 0  # balanced checkouts/checkins after close
+    # Note: counter["max"] may briefly exceed the production pool size during
+    # the connect burst — auth sessions are milliseconds long, so a real pool
+    # just queues them; the regression property is that IDLE sockets hold
+    # nothing (asserted above via out == 0).
 
 
 async def test_ws_image_message_roundtrip(
