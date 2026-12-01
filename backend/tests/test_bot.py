@@ -9,6 +9,7 @@ bot handlers is pointed at the fakeredis instance by patching the handlers'
 module-level `get_redis`.
 """
 
+import asyncio
 import json
 import time
 import uuid
@@ -46,11 +47,14 @@ async def _bot_schema(_app) -> None:
 
 @pytest.fixture
 def bot_redis(_app, fake_redis, monkeypatch) -> object:
-    """Point the bot handlers' redis accessor at the fakeredis instance."""
+    """Point every bot-side redis accessor (start, chat_bridge, webhook dedup)
+    at the fakeredis instance."""
+    import app.bot.webhook as webhook
     from app.bot.handlers import chat_bridge, start
 
     monkeypatch.setattr(chat_bridge, "get_redis", lambda: fake_redis)
     monkeypatch.setattr(start, "get_redis", lambda: fake_redis)
+    monkeypatch.setattr(webhook, "get_redis", lambda: fake_redis)
     return fake_redis
 
 
@@ -87,8 +91,8 @@ def _message_dict(
 _message_dict.seq = count(1)
 
 
-def _webhook_body(message: dict) -> dict:
-    return {"update_id": 1, "message": message}
+def _webhook_body(message: dict, update_id: int = 1) -> dict:
+    return {"update_id": update_id, "message": message}
 
 
 async def _feed(message: dict) -> None:
@@ -175,6 +179,117 @@ async def test_webhook_503_when_bot_token_empty(client, bot_stub, monkeypatch) -
         )
     assert resp.status_code == 503
     assert resp.json() == {"detail": "bot_disabled"}
+
+
+# --- 1b. update_id dedup (redelivery protection) ------------------------------
+
+
+async def test_webhook_dedup_duplicate_not_reprocessed(
+    client, bot_redis, bot_stub
+) -> None:
+    """The same update_id twice: second delivery is 200 but a no-op."""
+    body = _webhook_body(_message_dict(7000, "someone", "/start"), update_id=501)
+    async with client() as ac:
+        first = await ac.post(
+            "/tg-webhook", json=body, headers={SECRET_HEADER: WEBHOOK_SECRET}
+        )
+        second = await ac.post(
+            "/tg-webhook", json=body, headers={SECRET_HEADER: WEBHOOK_SECRET}
+        )
+    assert first.status_code == 200 and second.status_code == 200
+    assert first.json() == {"ok": True} == second.json()
+    assert len(bot_stub.sent) == 1  # greeting sent exactly once
+
+
+async def test_webhook_dedup_distinct_updates_both_process(
+    client, bot_redis, bot_stub
+) -> None:
+    async with client() as ac:
+        for uid in (601, 602):
+            resp = await ac.post(
+                "/tg-webhook",
+                json=_webhook_body(_message_dict(7000, "someone", "/start"), uid),
+                headers={SECRET_HEADER: WEBHOOK_SECRET},
+            )
+            assert resp.status_code == 200
+    assert len(bot_stub.sent) == 2
+
+
+async def test_webhook_dedup_redis_down_fails_open(
+    client, bot_stub, monkeypatch
+) -> None:
+    class _BrokenRedis:
+        async def set(self, *a, **kw):
+            raise ConnectionError("redis down")
+
+    import app.bot.webhook as webhook
+
+    monkeypatch.setattr(webhook, "get_redis", lambda: _BrokenRedis())
+    async with client() as ac:
+        resp = await ac.post(
+            "/tg-webhook",
+            json=_webhook_body(_message_dict(7000, "someone", "/start"), 701),
+            headers={SECRET_HEADER: WEBHOOK_SECRET},
+        )
+    assert resp.status_code == 200
+    assert len(bot_stub.sent) == 1  # fail-open: processed
+
+
+async def test_webhook_dedup_bridged_reply_once_only(
+    client, db_session, bot_redis, bot_stub
+) -> None:
+    """A redelivered reply update must not duplicate the chat row or publish
+    twice (I-2 regression: Telegram redelivery of bridged replies)."""
+    pair = await _drawn_pair(client, db_session)
+    await _bind(db_session, pair.giver_pid, 8001, "santa_tg")
+    await _bind(db_session, pair.receiver_pid, 8002, "giftee_tg")
+    anchor = ChatMessage(
+        thread_id=uuid.UUID(pair.thread_id),
+        sender_role="santa",
+        sender_participant_id=uuid.UUID(pair.giver_pid),
+        body="anchored",
+        tg_message_id=801,
+    )
+    db_session.add(anchor)
+    await db_session.commit()
+
+    pubsub = bot_redis.pubsub()
+    await pubsub.subscribe(chat_hub.channel(uuid.UUID(pair.thread_id)))
+    assert await pubsub.get_message(timeout=5) is not None  # subscribe ack
+
+    update = _webhook_body(
+        _message_dict(8002, "giftee_tg", "единственный ответ", reply_to_id=801),
+        update_id=901,
+    )
+    async with client() as ac:
+        for _ in range(2):  # original delivery + Telegram redelivery
+            resp = await ac.post(
+                "/tg-webhook", json=update, headers={SECRET_HEADER: WEBHOOK_SECRET}
+            )
+            assert resp.status_code == 200
+
+    rows = (
+        (
+            await db_session.execute(
+                select(ChatMessage).where(
+                    ChatMessage.thread_id == uuid.UUID(pair.thread_id)
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert len(rows) == 2  # anchor + exactly ONE bridged reply
+    assert len(bot_stub.sent) == 1  # one notification to the santa
+
+    events: list[dict] = []
+    deadline = time.monotonic() + 5
+    while len(events) < 1 and time.monotonic() < deadline:
+        event = await pubsub.get_message(timeout=1)
+        if event and event["type"] == "message":
+            events.append(event)
+    assert len(events) == 1  # exactly one new_message published
+    await pubsub.aclose()
 
 
 # --- 2. /start ----------------------------------------------------------------
@@ -460,6 +575,47 @@ async def test_bridge_reply_unbound_user_gets_hint(
 
 
 # --- 5. Notification flow -----------------------------------------------------
+
+
+async def test_notify_send_timeout_skips_and_continues(
+    client, db_session, bot_redis, bot_stub, monkeypatch
+) -> None:
+    """I-1 regression: a hung Telegram send must not stall anything. The
+    notify leg returns within the (patched) timeout, reports False and the
+    chat message stays persisted with tg_message_id NULL."""
+    from tests.conftest import StubBot as _StubBot
+
+    class HangingBot(_StubBot):
+        async def send_message(self, chat_id, text, **kwargs):
+            await asyncio.Event().wait()  # hangs far beyond any timeout
+
+    from app.bot.handlers import chat_bridge
+
+    hanging = HangingBot()
+    dispatcher.set_bot(hanging)
+    monkeypatch.setattr(chat_bridge, "NOTIFY_TIMEOUT_SECONDS", 0.2)
+
+    pair = await _drawn_pair(client, db_session)
+    await _bind(db_session, pair.receiver_pid, 7902, "giftee_tg")
+    message = ChatMessage(
+        thread_id=uuid.UUID(pair.thread_id),
+        sender_role="santa",
+        sender_participant_id=uuid.UUID(pair.giver_pid),
+        body="пройдёт без уведомления",
+    )
+    db_session.add(message)
+    await db_session.commit()
+
+    started = time.monotonic()
+    result = await chat_bridge.notify_chat_message(message.id)
+    elapsed = time.monotonic() - started
+
+    assert result is False
+    assert elapsed < 5.0  # returned at the (patched) timeout, not hung
+    assert hanging.sent == []
+    row = await db_session.get(ChatMessage, message.id)
+    assert row is not None  # chat message persisted
+    assert row.tg_message_id is None  # anchor left NULL, flow untouched
 
 
 async def test_notify_santa_message_prefix_and_anchor(

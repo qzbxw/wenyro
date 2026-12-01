@@ -24,6 +24,7 @@ no bound web account gets one polite hint to open the web app. Only replies
 are bridged; plain (non-reply) messages do nothing.
 """
 
+import asyncio
 import logging
 import uuid
 
@@ -46,6 +47,10 @@ router = Router(name="chat_bridge")
 
 SANTA_PREFIX = "[От Тайного Санты]"
 MAX_NOTIFICATION_LEN = 3000
+# Hard cap on the whole notification leg (DB + send). A hung Telegram call
+# must never stall the WS loop or the webhook response; on timeout the chat
+# flow continues untouched: log, tg_message_id stays NULL.
+NOTIFY_TIMEOUT_SECONDS = 10.0
 NOT_LINKED_TEXT = (
     "🔒 Я пока не знаю, кто ты в Wenyro.\n"
     "Открой web-приложение и привяжи аккаунт через профиль, "
@@ -62,14 +67,30 @@ def notification_text(sender_role: str, sender_name: str, body: str) -> str:
     return prefix
 
 
-async def notify_chat_message(message_id: uuid.UUID) -> None:
-    """Best-effort Telegram notification for a persisted message. Never raises."""
+async def notify_chat_message(message_id: uuid.UUID) -> bool:
+    """Best-effort Telegram notification for a persisted message.
+
+    Returns True only when a notification was sent and anchored. Never
+    raises; the whole leg is capped by NOTIFY_TIMEOUT_SECONDS so a hung
+    Telegram call cannot stall the WS loop or the webhook response.
+    """
     if not bot_enabled():
-        return
+        return False
     try:
-        await _send_notification(message_id)
+        await asyncio.wait_for(
+            _send_notification(message_id), NOTIFY_TIMEOUT_SECONDS
+        )
+    except TimeoutError:
+        logger.warning(
+            "telegram notification timed out after %.1fs for message %s",
+            NOTIFY_TIMEOUT_SECONDS,
+            message_id,
+        )
+        return False
     except Exception:
         logger.exception("telegram notification failed for message %s", message_id)
+        return False
+    return True
 
 
 async def _send_notification(message_id: uuid.UUID) -> None:
