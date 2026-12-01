@@ -28,6 +28,16 @@ class Settings(BaseSettings):
     )
     jwt_secret: SecretStr
     bot_token: SecretStr = SecretStr("")
+    bot_webhook_secret: SecretStr = Field(
+        default=SecretStr(""),
+        description=(
+            "Secret token for the /tg-webhook header check; required when BOT_TOKEN is set."
+        ),
+    )
+    app_public_url: str = Field(
+        default="https://wenyro.com",
+        description="Public base URL of the Mini App (bot start-button links point here).",
+    )
     mock_payments: bool = True
     secure_cookies: bool = Field(
         default=False,

@@ -6,6 +6,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from app.api.v1 import api_router, chat
+from app.bot import dispatcher
+from app.bot.webhook import router as tg_webhook_router
 from app.core.config import get_settings
 from app.core.database import dispose_engine
 from app.core.redis import close_redis
@@ -115,6 +117,7 @@ class UploadSizeLimitMiddleware:
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     yield
+    await dispatcher.close_bot()
     await close_redis()
     await dispose_engine()
 
@@ -137,6 +140,8 @@ def create_app() -> FastAPI:
     # WS routes live on the app root, not under /api/v1 (exact paths like
     # /ws/chat/{thread_id}).
     app.include_router(chat.ws_router)
+    # Telegram bot webhook lives on the app root (Telegram posts here directly).
+    app.include_router(tg_webhook_router)
     # Local fallback mode only: serve the uploads dir. In S3 mode the bucket
     # is the public source and no /uploads mount exists.
     if settings.s3_endpoint == "":

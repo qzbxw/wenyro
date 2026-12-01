@@ -439,6 +439,15 @@ async def chat_socket(
             await chat_hub.publish(
                 redis_client, thread_id, {"type": "new_message", "views": views}
             )
+            # Stage 08: best-effort Telegram notification to the counterpart
+            # (stores the notification id as the row's tg_message_id reply
+            # anchor). AWAITED, not a detached task: notify_chat_message
+            # swallows every failure itself, and a task would race the test
+            # suite and die silently with the request. Publishes already went
+            # out above, so WS delivery is never delayed by Telegram.
+            from app.bot.handlers import chat_bridge  # lazy: chat imports bot lazily
+
+            await chat_bridge.notify_chat_message(message.id)
     finally:
         pump.cancel()
         with contextlib.suppress(asyncio.CancelledError):

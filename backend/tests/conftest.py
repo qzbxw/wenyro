@@ -19,6 +19,76 @@ from sqlalchemy.ext.asyncio import AsyncSession
 os.environ.setdefault("JWT_SECRET", "test-secret-not-for-production-use")
 os.environ.setdefault("MOCK_PAYMENTS", "true")
 os.environ.setdefault("BOT_TOKEN", "123456:TESTBOT-TOKEN")
+os.environ.setdefault("BOT_WEBHOOK_SECRET", "test-webhook-secret")
+
+
+# --- Telegram bot guard ------------------------------------------------------
+# The app must never touch Telegram from tests: an autouse fixture swaps the
+# bot singleton for a recording stub (Bot subclass with a mocked, never
+# connecting session) BEFORE every test, so lazy get_bot() can never construct
+# a live client. Bot tests replace the stub again with their own instance.
+from datetime import UTC, datetime  # noqa: E402
+from itertools import count  # noqa: E402
+
+from aiogram import Bot  # noqa: E402
+from aiogram.client.session.base import BaseSession  # noqa: E402
+from aiogram.methods import SendMessage  # noqa: E402
+from aiogram.types import Chat, Message  # noqa: E402
+
+
+class _NoNetworkSession(BaseSession):
+    async def close(self) -> None:
+        return None
+
+    async def make_request(self, bot, method, timeout=None):
+        raise AssertionError("no real Telegram request may be made in tests")
+
+    async def stream_content(
+        self, url, headers=None, timeout=30, chunk_size=65536, raise_for_status=True
+    ):
+        raise AssertionError("no real Telegram request may be made in tests")
+        yield b""
+
+
+class StubBot(Bot):
+    """Records every send; both the notify path (send_message) and the
+    message.answer path (bot __call__ with a SendMessage method) are covered."""
+
+    def __init__(self) -> None:
+        super().__init__(token="123456:STUB", session=_NoNetworkSession())
+        self.sent: list[dict] = []
+        self._ids = count(1000)
+
+    def _record(self, chat_id, text, reply_markup) -> Message:
+        self.sent.append(
+            {"chat_id": chat_id, "text": text, "reply_markup": reply_markup}
+        )
+        return Message(
+            message_id=next(self._ids),
+            date=datetime.now(UTC),
+            chat=Chat(id=chat_id, type="private"),
+        )
+
+    async def send_message(self, chat_id, text, **kwargs):
+        return self._record(chat_id, text, kwargs.get("reply_markup"))
+
+    async def __call__(self, method, request_timeout=None):
+        if not isinstance(method, SendMessage):
+            raise AssertionError(f"unexpected Telegram method: {type(method).__name__}")
+        return self._record(
+            method.chat_id, method.text, getattr(method, "reply_markup", None)
+        )
+
+
+@pytest.fixture(autouse=True)
+def bot_stub() -> StubBot | None:
+    """Every test runs with a stub bot installed; recordings reset per test."""
+    from app.bot import dispatcher
+
+    stub: StubBot | None = StubBot()
+    dispatcher.set_bot(stub)
+    yield stub
+    dispatcher.set_bot(None)
 
 
 @pytest.fixture(scope="session")

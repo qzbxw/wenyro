@@ -435,6 +435,12 @@ async def test_ws_both_sides_receive_and_persist(
         assert own["sender"] == "me"
         assert own["body"] == "привет от санты"
         ws.send_json({"type": "typing"})
+        # Wait for our own typing echo before closing: the server loop now
+        # also runs the (awaited) Telegram notification between persist and
+        # its next receive, so closing immediately here would race the
+        # typing publication (Stage 08).
+        typing_echo = ws.receive_json()
+        assert typing_echo == {"type": "typing", "role": "santa"}
 
     giftee_task = asyncio.create_task(
         anyio.to_thread.run_sync(_ws_job(_app, giftee_url, giftee_actions))
