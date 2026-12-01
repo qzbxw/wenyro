@@ -468,8 +468,15 @@ async def test_validate_draw_unsolvable_422(client, db_session) -> None:
     detail = resp.json()["detail"]
     assert detail["code"] == "no_solution"
     assert detail["participant_id"] == ids[0]
+    room_id = (
+        await db_session.execute(select(Room.id).where(Room.code == room["code"]))
+    ).scalar_one()
     count = (
-        await db_session.execute(select(func.count()).select_from(Assignment))
+        await db_session.execute(
+            select(func.count()).select_from(Assignment).where(
+                Assignment.room_id == room_id
+            )
+        )
     ).scalar_one()
     assert count == 0  # dry run: no rows, room still lobby
 
