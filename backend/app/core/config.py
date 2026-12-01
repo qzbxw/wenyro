@@ -29,6 +29,10 @@ class Settings(BaseSettings):
     jwt_secret: SecretStr
     bot_token: SecretStr = SecretStr("")
     mock_payments: bool = True
+    secure_cookies: bool = Field(
+        default=False,
+        description="Secure flag on auth cookies; forced off while mock_payments is on.",
+    )
     cors_origins: list[str] = Field(
         default_factory=lambda: ["http://localhost:3000"],
         description="Allowed CORS origins (JSON list in env: CORS_ORIGINS).",

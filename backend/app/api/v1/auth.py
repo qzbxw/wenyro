@@ -1,0 +1,162 @@
+"""Auth endpoints: Telegram Mini App initData, web-guest login, link tokens, /me."""
+
+from datetime import date
+
+from fastapi import APIRouter, Depends, HTTPException, Response, status
+from pydantic import BaseModel, Field
+from redis.asyncio import Redis
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import get_settings
+from app.core.database import get_db
+from app.core.redis import get_redis
+from app.core.security import (
+    COOKIE_NAME,
+    JWT_TTL_SECONDS,
+    LINK_TOKEN_TTL_SECONDS,
+    create_jwt,
+    create_link_token,
+    get_current_user,
+    validate_init_data,
+)
+from app.models.user import User
+
+router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+class TelegramAuthRequest(BaseModel):
+    init_data: str
+
+
+class WebGuestRequest(BaseModel):
+    display_name: str = Field(min_length=1)
+    email: str | None = None
+
+
+class UserUpdate(BaseModel):
+    display_name: str | None = Field(default=None, min_length=1)
+    avatar_url: str | None = None
+    birthday: date | None = None
+    email: str | None = None
+
+
+def _set_auth_cookie(response: Response, token: str) -> None:
+    settings = get_settings()
+    response.set_cookie(
+        key=COOKIE_NAME,
+        value=token,
+        max_age=JWT_TTL_SECONDS,
+        httponly=True,
+        secure=settings.secure_cookies and not settings.mock_payments,
+        samesite="lax",
+        path="/",
+    )
+
+
+def _user_payload(user: User) -> dict:
+    return {
+        "id": str(user.id),
+        "display_name": user.display_name,
+        "avatar_url": user.avatar_url,
+        "email": user.email,
+        "birthday": user.birthday.isoformat() if user.birthday else None,
+        "telegram_id": user.telegram_id,
+        "telegram_username": user.telegram_username,
+        "created_at": user.created_at.isoformat(),
+    }
+
+
+@router.post("/telegram")
+async def auth_telegram(
+    body: TelegramAuthRequest,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    settings = get_settings()
+    fields = validate_init_data(body.init_data, settings.bot_token.get_secret_value())
+    if fields is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid_init_data"
+        )
+    tg_user: dict = fields["user"]  # type: ignore[assignment]  # validated dict
+    telegram_id = tg_user.get("id")
+    if not isinstance(telegram_id, int):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid_init_data"
+        )
+    first = tg_user.get("first_name")
+    last = tg_user.get("last_name")
+    display_name = (
+        tg_user.get("display_name")
+        or " ".join(str(p) for p in (first, last) if p)
+        or tg_user.get("username")
+        or ""
+    )
+    result = await db.execute(select(User).where(User.telegram_id == telegram_id))
+    user = result.scalar_one_or_none()
+    if user is None:
+        user = User(
+            telegram_id=telegram_id,
+            telegram_username="",
+            display_name=str(display_name),
+            avatar_url="",
+        )
+        db.add(user)
+    user.display_name = str(display_name)
+    username = tg_user.get("username")
+    if username is not None:
+        user.telegram_username = str(username)
+    photo = tg_user.get("photo_url")
+    if photo is not None:
+        user.avatar_url = str(photo)
+    await db.commit()
+    token = create_jwt(user.id)
+    _set_auth_cookie(response, token)
+    return {"token": token}
+
+
+@router.post("/web-guest")
+async def auth_web_guest(
+    body: WebGuestRequest,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    user = User(
+        telegram_id=None,
+        telegram_username="",
+        display_name=body.display_name,
+        avatar_url="",
+        email=body.email,
+    )
+    db.add(user)
+    await db.commit()
+    token = create_jwt(user.id)
+    _set_auth_cookie(response, token)
+    return {"token": token}
+
+
+@router.post("/link-token")
+async def post_link_token(
+    user: User = Depends(get_current_user),
+    redis_client: Redis = Depends(get_redis),
+) -> dict:
+    token = await create_link_token(redis_client, user.id)
+    return {"link_token": token, "expires_in": LINK_TOKEN_TTL_SECONDS}
+
+
+@router.get("/me")
+async def get_me(user: User = Depends(get_current_user)) -> dict:
+    return _user_payload(user)
+
+
+@router.patch("/me")
+async def patch_me(
+    body: UserUpdate,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    for field, value in body.model_dump(exclude_unset=True).items():
+        setattr(user, field, value)
+    await db.commit()
+    return _user_payload(user)

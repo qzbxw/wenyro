@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 os.environ.setdefault("JWT_SECRET", "test-secret-not-for-production-use")
 os.environ.setdefault("MOCK_PAYMENTS", "true")
+os.environ.setdefault("BOT_TOKEN", "123456:TESTBOT-TOKEN")
 
 
 @pytest.fixture(scope="session")
