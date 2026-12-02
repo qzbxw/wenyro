@@ -29,3 +29,25 @@ wenyro.com {
 		reverse_proxy frontend:3000
 	}
 }
+
+# Wildcard *.wenyro.com resolves to this VPS (DNS only) — catch www cleanly.
+www.wenyro.com {
+	redir https://wenyro.com{uri} permanent
+}
+
+# Verification/monitoring host: points directly at this VPS (no DNS proxy).
+vsp.morfiro.com {
+	encode zstd gzip
+	handle /api/* {
+		reverse_proxy app:8000
+	}
+	handle /tg-webhook {
+		reverse_proxy app:8000
+	}
+	handle /ws/* {
+		reverse_proxy app:8000
+	}
+	handle {
+		reverse_proxy frontend:3000
+	}
+}
