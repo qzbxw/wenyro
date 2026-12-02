@@ -77,7 +77,8 @@ export type DisplayCurrency = 'RUB' | 'BYN' | 'KZT';
 
 /**
  * Approximate cross-rates for DISPLAY ONLY — the backend charges in whole
- * rubles; nothing but ₽ is ever billed. Owner directive values.
+ * rubles; nothing but ₽ is ever billed. Owner directive values. Both
+ * recalculations round to WHOLE units and are shown with «≈».
  */
 export const CURRENCY_RATES = {
 	BYN: 0.034,
@@ -86,11 +87,11 @@ export const CURRENCY_RATES = {
 
 const thousands = new Intl.NumberFormat('ru-RU');
 
-/** BYN → two decimals (ru-RU comma); KZT → whole numbers; RUB → formatRub-style. */
+/** BYN/KZT → whole numbers with ≈ (owner directive); RUB stays exact (billing). */
 export function formatPlanPrice(priceRub: number, currency: DisplayCurrency): string {
 	if (currency === 'RUB') return `${thousands.format(priceRub)} ₽`;
 	if (currency === 'BYN') {
-		return `${(priceRub * CURRENCY_RATES.BYN).toFixed(2).replace('.', ',')} Br`;
+		return `≈ ${thousands.format(Math.round(priceRub * CURRENCY_RATES.BYN))} Br`;
 	}
-	return `${thousands.format(Math.round(priceRub * CURRENCY_RATES.KZT))} ₸`;
+	return `≈ ${thousands.format(Math.round(priceRub * CURRENCY_RATES.KZT))} ₸`;
 }

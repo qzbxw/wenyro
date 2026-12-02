@@ -12,7 +12,7 @@
 	import { focusFirstIn, handleTabTrap } from '$lib/focus';
 	import { formatRub } from '$lib/format';
 	import { hapticNotification } from '$lib/telegram';
-	import { LoaderCircle, Package, ShoppingBag, Sparkles, X } from 'lucide-svelte';
+	import { LoaderCircle, Package, ShoppingBag, X } from 'lucide-svelte';
 
 	type Props = {
 		roomCode?: string;
@@ -142,9 +142,6 @@
 {#snippet concierge()}
 	<header class="flex items-start justify-between gap-3 p-4 pb-0 sm:p-6 sm:pb-0">
 		<div class="flex items-center gap-3">
-			<span class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-pill bg-gold/15 text-gold ring-1 ring-gold/40">
-				<Sparkles size={20} aria-hidden="true" />
-			</span>
 			<div>
 				<h2 class="text-base font-extrabold text-primary">ИИ-Санта</h2>
 				<p class="text-xs text-secondary">
@@ -233,7 +230,6 @@
 				<LoaderCircle size={18} class="animate-spin" aria-hidden="true" />
 				Ищем идеи…
 			{:else}
-				<Sparkles size={18} aria-hidden="true" />
 				Подобрать подарки
 			{/if}
 		</button>

@@ -144,6 +144,22 @@ THREADS = [
      "counterpart": MASKED_SANTA, "unread_count": 0},
 ]
 
+# GET /api/v1/wishlist?room_code=… (Stage 16A): the caller's (Алина's) own
+# items in the mock room — the same `_item_card` serializer as the personal
+# list, api.ts WishlistItem.
+ROOM_WISHLIST = {
+    "items": [
+        {"item_id": "w-mock-0001", "room_id": "room-mock-0001",
+         "title": "Тёплый плед", "url": None, "price_rub": 1200,
+         "image_url": None, "comment": "бежевый, большой",
+         "sort_order": 0, "created_at": "2026-12-01T10:00:00+00:00"},
+        {"item_id": "w-mock-0002", "room_id": "room-mock-0001",
+         "title": "Книга «Мастер и Маргарита»", "url": None, "price_rub": 700,
+         "image_url": None, "comment": None,
+         "sort_order": 1, "created_at": "2026-12-01T10:05:00+00:00"},
+    ]
+}
+
 # The santa-side view of the as_santa thread (api.ts ChatMessageView):
 # own messages are "me" (with read ticks in both states), Boris's messages
 # carry his real card, one of them with a /uploads image.
@@ -248,6 +264,10 @@ def make_api_handler(room: dict, *, chats: list | None = None,
         if path == f"/api/v1/rooms/{MOCK_CODE}/validate-draw":
             return fulfill_json(route, {"valid": True})
         if path == f"/api/v1/rooms/{MOCK_CODE}/constraints":
+            if request.method == "GET":
+                # Stage 16A organizer-only read; the mock starts empty and
+                # CupidMatrix mirrors further POST/DELETE locally.
+                return fulfill_json(route, {"constraints": []})
             body = json.loads(request.post_data or "{}")
             return fulfill_json(
                 route,
@@ -259,6 +279,10 @@ def make_api_handler(room: dict, *, chats: list | None = None,
                 },
                 status=201,
             )
+        if path == "/api/v1/wishlist":
+            # Stage 16A room-scoped read (room_code is ignored — the mock
+            # room has exactly one viewer, Алина).
+            return fulfill_json(route, ROOM_WISHLIST)
         if path == f"/api/v1/rooms/{MOCK_CODE}/chats" and chats is not None:
             return fulfill_json(route, chats)
         if path == f"/api/v1/rooms/{MOCK_CODE}/my-assignment" and assignment is not None:
@@ -368,6 +392,12 @@ def run_shots(base_url: str) -> list[Path]:
         must(page.get_by_role("button", name="Купидон"), f"{label}: draw-mode selector")
         must(page.locator("footer"), f"{label}: footer visible")
         must(page.get_by_text("Поддержка: support@wenyro.com"), f"{label}: footer support line")
+        # Stage 16B: the hero no longer carries its own red CTA — exactly one
+        # «Создать комнату» button (the form submit) may exist.
+        cta_count = page.get_by_role("button", name="Создать комнату").count()
+        if cta_count != 1:
+            raise SystemExit(f"visual gate: {label} expected 1 «Создать комнату» button, got {cta_count}")
+        print(f"[verify] {label}: single create CTA")
 
     with sync_playwright() as pw:
         browser = resolve_chromium(pw)
@@ -419,6 +449,7 @@ def run_shots(base_url: str) -> list[Path]:
         must(page.get_by_text("Можно жеребьёвать"), "04: valid-draw badge")
         must(page.get_by_role("heading", name="Участники"), "04: participants section")
         must(page.get_by_text("вишлист заполнен").first, "04: wishlist checkmarks")
+        must(page.get_by_text("Тёплый плед"), "04: room wishlist items loaded (Stage 16A)")
         must(page.locator("footer"), "04: footer visible")
         snap(page, "04_room_lobby_cupid_mobile.png", full=True)
         context.close()
@@ -450,13 +481,21 @@ def run_shots(base_url: str) -> list[Path]:
             "button", name="Открыть коробку и узнать подопечного"
         ).click(force=True)  # the gift box floats infinitely — skip stability waits
         page.get_by_text("Ваш подопечный в этой комнате").wait_for(state="visible")
-        page.locator("article").evaluate("el => el.scrollIntoView({ block: 'start' })")
-        page.wait_for_timeout(200)
         page.get_by_role("button", name="Мой Подопечный").click()
         page.get_by_text("настольные игры").first.wait_for(state="visible")
         page.wait_for_timeout(SETTLE_MS)
         dialog = page.locator("div[role='dialog'][aria-label='Анонимный чат']")
         must(dialog, "05: ChatDrawer open")
+        # Stage 16B: the mobile drawer is h-[82dvh], so the whole GiftCard
+        # cannot sit above it any more — align the card's BOTTOM with the
+        # drawer's top edge and let the status switcher live in the strip.
+        dialog_box = dialog.bounding_box()
+        if dialog_box is None:
+            raise SystemExit("visual gate: 05 drawer has no bounding box")
+        page.locator("article").evaluate(
+            "el => window.scrollBy(0, el.getBoundingClientRect().bottom - "
+            "document.querySelector(\"div[role='dialog'][aria-label='Анонимный чат']\").getBoundingClientRect().top)"
+        )
         must(page.get_by_text("Ваш подопечный в этой комнате"), "05: GiftCard identity")
         must(page.get_by_text("Электрокофемолка"), "05: giftee wishlist item")
         must(page.get_by_role("button", name="Купил"), "05: status switcher")
@@ -477,21 +516,22 @@ def run_shots(base_url: str) -> list[Path]:
             if page.get_by_text(hint).count() > 0:
                 raise SystemExit(f"visual gate: 05 reconnect hint visible ({hint})")
         print("[verify] 05: no WS reconnect hint — pristine connected chat")
-        # Geometry: the whole GiftCard must sit above the drawer panel so
-        # both live in the same 390x844 frame.
+        # Geometry (h-[82dvh] drawer): the GiftCard must START above the
+        # drawer panel, with its status switcher inside the visible strip.
         article_box = page.locator("article").bounding_box()
-        dialog_box = dialog.bounding_box()
-        article_bottom = None if article_box is None else article_box["y"] + article_box["height"]
+        bought = page.get_by_role("button", name="Купил").bounding_box()
         if (
             article_box is None
-            or dialog_box is None
-            or article_bottom is not None and article_bottom > dialog_box["y"] + 1
+            or bought is None
+            or article_box["y"] >= dialog_box["y"] + 1
+            or bought["y"] < 0
+            or bought["y"] + bought["height"] > dialog_box["y"] + 1
         ):
             raise SystemExit(
-                f"visual gate: 05 GiftCard is not fully above the drawer "
-                f"(article={article_box}, dialog={dialog_box})"
+                f"visual gate: 05 GiftCard/status switcher not framed above the "
+                f"drawer (article={article_box}, bought={bought}, dialog={dialog_box})"
             )
-        print("[verify] 05: GiftCard fully visible above the drawer")
+        print("[verify] 05: GiftCard starts above the drawer, status switcher in the strip")
         snap(page, "05_room_revealed_chat_mobile.png", full=False)
         context.close()
 
@@ -506,20 +546,27 @@ def run_shots(base_url: str) -> list[Path]:
         page.get_by_role("button", name="Br BYN").click()
         page.get_by_text("Ориентировочный пересчёт. Списание в ₽.").wait_for(state="visible")
         dialog = page.locator("div[role='dialog'][aria-label='Тарифы комнаты']")
-        dialog.evaluate("el => el.scrollTop = el.scrollHeight")
+        # The tariff list scrolls UNDER the sticky header now.
+        dialog.locator("div.overflow-y-auto").evaluate("el => el.scrollTop = el.scrollHeight")
         page.wait_for_timeout(400)
         pressed = page.get_by_role("button", name="Br BYN").get_attribute("aria-pressed")
         if pressed != "true":
             raise SystemExit(f"visual gate: 06 BYN toggle not selected (aria-pressed={pressed!r})")
         print("[verify] 06: BYN currency selected")
         must(page.get_by_text("Ориентировочный пересчёт. Списание в ₽."), "06: recalc note")
-        must(page.get_by_text("23,46 Br").first, "06: recalculated BYN price")
+        must(page.get_by_text("≈ 23 Br").first, "06: recalculated BYN price (integer ≈)")
         must_viewport(
             page,
             page.get_by_text("Способы оплаты: СБП / Мир / Белкарт-Мир / Крипта"),
             "06: payment methods line",
         )
         must_viewport(page, page.locator("#upgrade-promo"), "06: promo field")
+        # Sticky header (Stage 16B): title + currency toggle + close button
+        # must be visible — inside the viewport — even with the list fully
+        # scrolled to the bottom (по образцу shot 05's hint assert).
+        must_viewport(page, page.get_by_text("Тариф комнаты").first, "06: sticky header title")
+        must_viewport(page, page.get_by_role("button", name="Br BYN"), "06: sticky currency toggle")
+        must_viewport(page, page.get_by_role("button", name="Закрыть", exact=True), "06: sticky close button")
         snap(page, "06_upgrade_modal_mobile.png", full=False)
         context.close()
 

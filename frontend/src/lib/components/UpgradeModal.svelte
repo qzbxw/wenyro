@@ -28,7 +28,7 @@
 	import { focusFirstIn, handleTabTrap } from '$lib/focus';
 	import { formatPlanPrice, PLANS, type DisplayCurrency } from '$lib/plans';
 	import { openExternalLink, hapticNotification, hapticSelect } from '$lib/telegram';
-	import { BadgeCheck, Check, CreditCard, LoaderCircle, Sparkles, Tag, X } from 'lucide-svelte';
+	import { BadgeCheck, Check, LoaderCircle, X } from 'lucide-svelte';
 
 	type Props = {
 		roomCode: string;
@@ -158,52 +158,48 @@
 		aria-modal="true"
 		aria-label="Тарифы комнаты"
 		tabindex="-1"
-		class="relative max-h-[88dvh] w-full overflow-y-auto rounded-t-card border border-subtle bg-surface sm:max-w-[480px] sm:rounded-card"
+		class="relative flex max-h-[88dvh] w-full flex-col overflow-hidden rounded-t-card border border-subtle bg-surface sm:max-w-[480px] sm:rounded-card"
 	>
-		<header class="flex items-start justify-between gap-3 p-4 pb-0 sm:p-6 sm:pb-0">
-			<div class="flex items-center gap-3">
-				<span class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-pill bg-gold/15 text-gold ring-1 ring-gold/40">
-					<Sparkles size={20} aria-hidden="true" />
-				</span>
+		<!-- Sticky header (owner directive): title + currency toggle + close stay
+		     visible on mobile while the tariff list scrolls underneath. -->
+		<header class="sticky top-0 z-10 shrink-0 border-b border-subtle bg-surface p-4 sm:p-6">
+			<div class="flex items-start justify-between gap-3">
 				<div>
 					<h2 class="text-base font-extrabold text-primary">Тариф комнаты</h2>
 					<p class="text-xs text-secondary">
 						{feature !== null ? `нужно для комнаты: ${feature}` : 'лимиты участников и правила Купидона'}
 					</p>
 				</div>
+				<button
+					type="button"
+					onclick={onClose}
+					aria-label="Закрыть"
+					class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-pill border border-subtle bg-elevated text-secondary transition-colors duration-200 hover:text-primary"
+				>
+					<X size={18} aria-hidden="true" />
+				</button>
 			</div>
-			<button
-				type="button"
-				onclick={onClose}
-				aria-label="Закрыть"
-				class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-pill border border-subtle bg-elevated text-secondary transition-colors duration-200 hover:text-primary"
-			>
-				<X size={18} aria-hidden="true" />
-			</button>
+			<!-- Display-currency toggle (owner directive: RUB/BYN/KZT, approximate). -->
+			<div class="mt-3 flex gap-2" role="group" aria-label="Валюта отображения">
+				{#each CURRENCIES as cur (cur.value)}
+					<button
+						type="button"
+						onclick={() => pickCurrency(cur.value)}
+						aria-pressed={currency === cur.value}
+						class="mono flex-1 rounded-btn border px-2 py-1.5 text-xs font-bold transition-colors duration-200 {currency === cur.value
+							? 'border-accent bg-accent/10 text-primary'
+							: 'border-subtle bg-elevated text-secondary hover:text-primary'}"
+					>
+						{cur.label}
+					</button>
+				{/each}
+			</div>
+			{#if currency !== 'RUB'}
+				<p class="mt-2 text-[11px] text-secondary">Ориентировочный пересчёт. Списание в ₽.</p>
+			{/if}
 		</header>
 
-		<div class="flex flex-col gap-4 p-4 pt-4 sm:p-6 sm:pt-4">
-			<!-- Display-currency toggle (owner directive: RUB/BYN/KZT, approximate). -->
-			<div class="flex flex-col gap-2">
-				<div class="flex gap-2" role="group" aria-label="Валюта отображения">
-					{#each CURRENCIES as cur (cur.value)}
-						<button
-							type="button"
-							onclick={() => pickCurrency(cur.value)}
-							aria-pressed={currency === cur.value}
-							class="mono flex-1 rounded-btn border px-2 py-1.5 text-xs font-bold transition-colors duration-200 {currency === cur.value
-								? 'border-accent bg-accent/10 text-primary'
-								: 'border-subtle bg-elevated text-secondary hover:text-primary'}"
-						>
-							{cur.label}
-						</button>
-					{/each}
-				</div>
-				{#if currency !== 'RUB'}
-					<p class="text-[11px] text-secondary">Ориентировочный пересчёт. Списание в ₽.</p>
-				{/if}
-			</div>
-
+		<div class="flex flex-col gap-4 overflow-y-auto p-4 sm:p-6 sm:pt-4">
 			<ul class="flex flex-col gap-3">
 				{#each PLANS as plan (plan.code)}
 					{@const isCurrent = plan.code === currentPlan}
@@ -262,7 +258,6 @@
 											<LoaderCircle size={16} class="animate-spin" aria-hidden="true" />
 											Создаём заказ…
 										{:else}
-											<CreditCard size={16} aria-hidden="true" />
 											{#if upgradeCharge < plan.priceRub}
 												Доплата {formatPlanPrice(upgradeCharge, currency)}
 											{:else}
@@ -286,8 +281,7 @@
 			</ul>
 
 			<div class="flex flex-col gap-2">
-				<label for="upgrade-promo" class="flex items-center gap-1.5 text-xs font-bold text-secondary">
-					<Tag size={14} aria-hidden="true" />
+				<label for="upgrade-promo" class="text-xs font-bold text-secondary">
 					Промокод (необязательно)
 				</label>
 				<input

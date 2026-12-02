@@ -4,16 +4,7 @@
 	import { myRooms } from '$lib/myRooms.svelte';
 	import { auth } from '$lib/stores/auth.svelte';
 	import { hapticNotification, hapticSelect } from '$lib/telegram';
-	import {
-		ArrowRight,
-		Gift,
-		KeyRound,
-		LoaderCircle,
-		LogIn,
-		PartyPopper,
-		Sparkles,
-		Users
-	} from 'lucide-svelte';
+	import { ArrowRight, LoaderCircle, LogIn } from 'lucide-svelte';
 
 	/** rooms.py CODE_ALPHABET — visually unambiguous, no I/L/O/0/1. */
 	const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
@@ -24,6 +15,12 @@
 		{ value: 'honest', label: 'Честный', hint: 'классический жребий' },
 		{ value: 'cupid', label: 'Купидон', hint: 'для близких компаний' },
 		{ value: 'director', label: 'Офис', hint: 'организатор видит всё' }
+	];
+
+	const HERO_POINTS: string[] = [
+		'Жребий брошен — и никто не знает, кому дарит, кроме вас',
+		'Пожелания видит только назначенный Санта, бюджет задаёт организатор',
+		'Анонимный чат подскажет идеи и сохранит интригу до вручения'
 	];
 
 	// --- quick create ---------------------------------------------------------
@@ -45,11 +42,6 @@
 
 	function pickMode(mode: DrawMode): void {
 		drawMode = mode;
-		hapticSelect();
-	}
-
-	function scrollToCreate(): void {
-		document.getElementById('create-room')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 		hapticSelect();
 	}
 
@@ -160,7 +152,7 @@
 		event.preventDefault();
 		cleanJoinCode();
 		if (joinCode.length !== CODE_LENGTH) {
-			joinError = `Код комнаты — ${CODE_LENGTH} символов (буквы и цифры без I, L, O, 0 и 1).`;
+			joinError = `В коде ${CODE_LENGTH} символов — проверьте, не потерялся ли один.`;
 			hapticNotification('error');
 			return;
 		}
@@ -170,40 +162,38 @@
 	}
 </script>
 
-<div class="space-y-6">
-	<!-- Hero: festive pitch + the two primary actions. -->
-	<section class="rounded-card border border-subtle bg-surface p-6 sm:p-8">
-		<span class="inline-flex items-center gap-2 rounded-pill bg-elevated px-3 py-1 text-xs font-bold text-secondary ring-1 ring-subtle">
-			<Gift size={14} class="text-gold" aria-hidden="true" />
-			Сезон Тайного Санты открыт
-		</span>
-		<h1 class="mt-4 text-3xl font-extrabold leading-tight text-primary sm:text-4xl">
-			Тайный Санта для команд, друзей и семей
-		</h1>
-		<p class="mt-3 max-w-prose text-sm leading-6 text-secondary">
-			Комната с жребием за минуту: код, бюджет и режим — участники сами подтверждают подарки.
-			ИИ-Санта подскажет идеи, анонимный чат сохранит интригу до финала.
-		</p>
-		<div class="mt-6 flex flex-col gap-3 sm:flex-row">
-			<button
-				type="button"
-				onclick={scrollToCreate}
-				class="inline-flex items-center justify-center gap-2 rounded-btn bg-accent px-5 py-2.5 text-sm font-bold text-on-accent"
-			>
-				<PartyPopper size={18} aria-hidden="true" />
-				Создать комнату
-			</button>
+<div class="stagger space-y-6">
+	<!-- Desktop: hero on the left, the create form right beside it.
+	     On phones the form follows the hero immediately — one red CTA total. -->
+	<div class="grid gap-6 md:grid-cols-2 md:items-start">
+		<section class="rounded-card border border-subtle bg-surface p-6 sm:p-8">
+			<span class="inline-flex items-center rounded-pill bg-elevated px-3 py-1 text-xs font-bold text-secondary ring-1 ring-subtle">
+				Сезон Тайного Санты открыт
+			</span>
+			<h1 class="mt-4 text-3xl font-extrabold leading-tight text-primary sm:text-4xl">
+				Тайный Санта для команд, друзей и семей
+			</h1>
+			<p class="mt-3 max-w-prose text-sm leading-6 text-secondary">
+				Соберите компанию за минуту: название, бюджет и режим — остальное сделает жребий.
+				Годится для офиса, класса или большой семьи.
+			</p>
+			<ul class="mt-5 flex flex-col gap-2.5">
+				{#each HERO_POINTS as point (point)}
+					<li class="flex gap-2.5 text-sm leading-6 text-secondary">
+						<span class="mt-2.5 h-1.5 w-1.5 shrink-0 rounded-pill bg-gold" aria-hidden="true"></span>
+						{point}
+					</li>
+				{/each}
+			</ul>
 			<a
 				href="/ai-gifts"
-				class="inline-flex items-center justify-center gap-2 rounded-btn border border-subtle bg-elevated px-5 py-2.5 text-sm font-bold text-primary transition-colors duration-200 hover:border-accent"
+				class="mt-6 inline-flex items-center justify-center gap-2 rounded-btn border border-subtle bg-elevated px-5 py-2.5 text-sm font-bold text-primary transition-colors duration-200 hover:border-accent"
 			>
-				<Sparkles size={18} class="text-gold" aria-hidden="true" />
 				Идеи подарков от ИИ-Санты
+				<ArrowRight size={18} aria-hidden="true" />
 			</a>
-		</div>
-	</section>
+		</section>
 
-	<div class="grid gap-6 md:grid-cols-2">
 		<!-- Quick create: exactly three fields. -->
 		<section id="create-room" class="rounded-card border border-subtle bg-surface p-6">
 			<h2 class="text-sm font-bold uppercase tracking-widest text-secondary">Новая комната</h2>
@@ -317,13 +307,12 @@
 				<button
 					type="submit"
 					disabled={creating}
-					class="inline-flex items-center justify-center gap-2 rounded-btn bg-accent px-5 py-2.5 text-sm font-bold text-on-accent disabled:opacity-50"
+					class="cta-shimmer inline-flex items-center justify-center gap-2 rounded-btn bg-accent px-5 py-2.5 text-sm font-bold text-on-accent disabled:opacity-50"
 				>
 					{#if creating}
 						<LoaderCircle size={18} class="animate-spin" aria-hidden="true" />
 						Создаём…
 					{:else}
-						<PartyPopper size={18} aria-hidden="true" />
 						Создать комнату
 					{/if}
 				</button>
@@ -355,11 +344,9 @@
 							type="submit"
 							class="inline-flex shrink-0 items-center gap-2 rounded-btn bg-accent px-4 py-2 text-sm font-bold text-on-accent"
 						>
-							<KeyRound size={16} aria-hidden="true" />
 							Войти
 						</button>
 					</div>
-					<p class="text-xs text-secondary">8 символов — буквы и цифры без I, L, O, 0 и 1.</p>
 				</div>
 				{#if joinError}
 					<p role="alert" class="rounded-input border border-accent/40 bg-accent/10 px-3 py-2 text-xs text-primary">
@@ -367,37 +354,17 @@
 					</p>
 				{/if}
 			</form>
-
-			<div class="mt-6 border-t border-subtle pt-6">
-				<div class="flex items-start gap-3">
-					<span class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-pill bg-gold/15 text-gold ring-1 ring-gold/40">
-						<Users size={20} aria-hidden="true" />
-					</span>
-					<div>
-						<h3 class="text-sm font-bold text-primary">Как это работает</h3>
-						<ol class="mt-2 list-decimal space-y-1 pl-4 text-xs leading-5 text-secondary">
-							<li>Организатор создаёт комнату и раздаёт код участникам.</li>
-							<li>Каждый заполняет вишлист и входит в комнату по коду.</li>
-							<li>Жребий распределяет пары — вы узнаете только своего получателя.</li>
-							<li>Анонимный чат с подсказками, пока не наступит момент вручения.</li>
-						</ol>
-					</div>
-				</div>
-			</div>
 		</section>
 	</div>
 
 	<!-- AI Santa teaser → /ai-gifts. -->
 	<section class="rounded-card border border-subtle bg-surface p-6">
 		<div class="flex flex-col gap-4 sm:flex-row sm:items-center">
-			<span class="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-pill bg-gold/15 text-gold ring-1 ring-gold/40">
-				<Sparkles size={24} aria-hidden="true" />
-			</span>
 			<div class="flex-1">
-				<h2 class="text-base font-extrabold text-primary">ИИ-Санта уже подбирает подарки</h2>
+				<h2 class="text-base font-extrabold text-primary">Не знаете, что подарить?</h2>
 				<p class="mt-1 max-w-prose text-sm leading-6 text-secondary">
-					Опишите получателя и бюджет — получите 5 идей с ценами и ссылками «найти на Ozon / WB».
-					Бесплатно и без регистрации: 3 подбора в день.
+					Опишите получателя и бюджет — ИИ-Санта предложит пять идей с ценами
+					и ссылками на Ozon и Wildberries. Бесплатно, без входа: 3 подбора в день.
 				</p>
 			</div>
 			<a

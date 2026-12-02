@@ -27,8 +27,7 @@
 		Image as ImageIcon,
 		LoaderCircle,
 		Package,
-		ShoppingBag,
-		Sparkles
+		ShoppingBag
 	} from 'lucide-svelte';
 
 	type Props = {
@@ -127,7 +126,6 @@
 				onclick={onOpenAi}
 				class="inline-flex items-center gap-1.5 rounded-btn border border-gold bg-gold/15 px-3 py-1.5 text-xs font-bold text-primary transition-colors duration-200 hover:border-gold"
 			>
-				<Sparkles size={14} class="text-gold" aria-hidden="true" />
 				ИИ-Санта: подбери подарок
 			</button>
 		</div>

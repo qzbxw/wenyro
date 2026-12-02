@@ -325,6 +325,21 @@ export interface ConstraintResponse {
 	receiver_participant_id: string;
 }
 
+/**
+ * GET /rooms/{code}/constraints (Stage 16A) — organizer-only read of every
+ * saved rule (lobby AND drawn rooms). Non-organizers get 403 not_organizer,
+ * unknown rooms 404 room_not_found. Note the row key is `id` — unlike the
+ * POST response (`constraint_id`).
+ */
+export interface ConstraintsListResponse {
+	constraints: Array<{
+		id: string;
+		giver_participant_id: string;
+		receiver_participant_id: string;
+		constraint_type: ConstraintType;
+	}>;
+}
+
 export interface DeletedResponse {
 	deleted: boolean;
 }
@@ -701,6 +716,10 @@ export const api = {
 		deleteConstraint(code: string, body: ConstraintCreateRequest): Promise<DeletedResponse> {
 			return request(roomPath(code, '/constraints'), { method: 'DELETE', json: body });
 		},
+		/** GET /rooms/{code}/constraints — 403 not_organizer; 404 room_not_found. */
+		listConstraints(code: string): Promise<ConstraintsListResponse> {
+			return request(roomPath(code, '/constraints'));
+		},
 		/** POST /rooms/{code}/validate-draw — {"valid": true} or 422 solver codes. */
 		validateDraw(code: string): Promise<ValidateDrawResponse> {
 			return request(roomPath(code, '/validate-draw'), { method: 'POST' });
@@ -730,9 +749,15 @@ export const api = {
 	},
 
 	wishlist: {
-		/** GET /wishlist — only the user's global items (room_id null). */
-		list(): Promise<WishlistListResponse> {
-			return request('/wishlist');
+		/**
+		 * GET /wishlist — without roomCode: the user's global items
+		 * (room_id null); with roomCode (Stage 16A): the caller's own items
+		 * scoped to that room, same serializer/ordering. Unknown code /
+		 * non-participant → 404 room_not_found / not_a_participant.
+		 */
+		list(roomCode?: string): Promise<WishlistListResponse> {
+			const query = roomCode !== undefined ? `?room_code=${encodeURIComponent(roomCode)}` : '';
+			return request(`/wishlist${query}`);
 		},
 		/** POST /wishlist — 422 title_or_url_required when both are missing. */
 		create(body: WishlistItemCreateRequest): Promise<WishlistItem> {

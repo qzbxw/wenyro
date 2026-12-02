@@ -4,12 +4,12 @@
 	 *
 	 * Backend contract (rooms.py): POST /rooms/{code}/constraints creates a
 	 * force («Свести») or exclude («Запретить») rule, DELETE (with the same
-	 * body) removes it. There is NO endpoint that lists existing
-	 * constraints (GET /rooms/{code} carries none — verified Stage 14), so
-	 * this matrix is a SESSION DRAFT: every add/remove is applied to the
-	 * server immediately (the server stays authoritative for the solver),
-	 * and a page reload starts an empty grid while the saved rules keep
-	 * working server-side. An honest caption says exactly that.
+	 * body) removes it, and Stage 16A added the organizer-only read
+	 * GET /rooms/{code}/constraints (403 not_organizer / 404 room_not_found)
+	 * — the matrix loads the saved rules from it on mount, so a reload shows
+	 * the real server state, not an empty session draft. The room page only
+	 * renders this component with organizer evidence; a 403 here (evidence
+	 * was stale) shows a quiet «нет доступа» line instead of an error.
 	 *
 	 * After every successful change the parent re-runs validate-draw
 	 * (onChanged) — the server validates its OWN saved state, which is
@@ -44,12 +44,38 @@
 		receiver: string;
 	}
 
-	/** Session draft — mirrors the server after each successful call. */
+	/** Server truth (loaded from GET constraints, then mirrored on each call). */
 	let rules = $state<DraftRule[]>([]);
+	let loadState = $state<'loading' | 'ready' | 'forbidden' | 'error'>('loading');
 	let selected = $state<{ giver: string; receiver: string } | null>(null);
 	/** `${giver}>${receiver}` keys with an in-flight request. */
 	let busyPair = $state<string | null>(null);
 	let panelError = $state<string | null>(null);
+
+	$effect(() => {
+		void loadRules();
+	});
+
+	async function loadRules(): Promise<void> {
+		loadState = 'loading';
+		try {
+			const { constraints } = await api.rooms.listConstraints(roomCode);
+			rules = constraints.map((row) => ({
+				type: row.constraint_type,
+				giver: row.giver_participant_id,
+				receiver: row.receiver_participant_id
+			}));
+			loadState = 'ready';
+		} catch (err) {
+			if (err instanceof ApiError && err.status === 403) {
+				// Stale organizer evidence — the matrix stays, but without rules.
+				loadState = 'forbidden';
+			} else {
+				loadState = 'error';
+			}
+			rules = [];
+		}
+	}
 
 	const nameOf = (id: string): string | null =>
 		participants.find((p) => p.participant_id === id)?.display_name ?? null;
@@ -99,7 +125,7 @@
 				onUpgradeRequired(err.requiredPlan, type === 'force' ? 'сводные пары' : 'второй запрет');
 				hapticSelect();
 			} else if (err instanceof ApiError && err.status === 409 && err.detail === 'constraint_already_exists') {
-				// Server truth wins over the stale draft.
+				// Server truth wins over a stale local mirror.
 				rules = [...rules.filter((r) => !(r.giver === giver && r.receiver === receiver)), { type, giver, receiver }];
 				panelError = drawErrorMessage(err, nameOf);
 			} else {
@@ -128,7 +154,7 @@
 			hapticSelect();
 		} catch (err) {
 			if (err instanceof ApiError && err.status === 404 && err.detail === 'constraint_not_found') {
-				// The draft was stale — the server already dropped it.
+				// The local mirror was stale — the server already dropped it.
 				rules = rules.filter((r) => !(r.giver === giver && r.receiver === receiver));
 				onChanged();
 			} else {
@@ -202,7 +228,7 @@
 												: rule?.type === 'exclude'
 													? 'border-accent bg-accent/15 text-accent'
 													: 'border-subtle bg-surface text-secondary hover:border-accent'} {selected?.giver === giver.participant_id && selected?.receiver === receiver.participant_id
-												? 'ring-2 ring-accent ring-offset-2 ring-offset-elevated'
+												? 'glow-accent ring-2 ring-accent ring-offset-2 ring-offset-elevated'
 												: ''}"
 										>
 											{#if busyPair === `${giver.participant_id}>${receiver.participant_id}`}
@@ -288,9 +314,28 @@
 			</p>
 		{/if}
 
-		<p class="text-[11px] leading-4 text-secondary">
-			Правила сразу сохраняются на сервере. Сетка показывает правила этой сессии: после
-			перезагрузки страницы она пустеет, но сохранённые правила продолжают работать.
-		</p>
+		{#if loadState === 'loading'}
+			<p class="text-[11px] leading-4 text-secondary">Загружаем сохранённые правила…</p>
+		{:else if loadState === 'forbidden'}
+			<p class="text-[11px] leading-4 text-secondary">
+				Нет доступа к списку правил — обновите страницу, чтобы убедиться, что вы организатор.
+			</p>
+		{:else if loadState === 'error'}
+			<button
+				type="button"
+				onclick={() => void loadRules()}
+				class="text-[11px] leading-4 text-secondary underline underline-offset-4 hover:text-primary"
+			>
+				Не удалось загрузить правила — повторить
+			</button>
+		{:else if rules.length === 0}
+			<p class="text-[11px] leading-4 text-secondary">
+				Правил пока нет — выберите клетку и задайте первую пару.
+			</p>
+		{:else}
+			<p class="text-[11px] leading-4 text-secondary">
+				Правила сохранены на сервере и останутся после перезагрузки страницы.
+			</p>
+		{/if}
 	{/if}
 </div>

@@ -41,9 +41,13 @@
 	--accent-gold: #f5b041; /* premium / Cupid */
 	--accent-success: #10b981;
 	/* Derived helpers (defined only here, so no component invents a color):
-	   readable text on the accent + the SnowCanvas flake tint per theme. */
+	   readable text on the accent + the SnowCanvas flake tint per theme.
+	   --ambient-*: the page-top glow wash (brief Stage 16B) — ruby/gold
+	   radial gradients painted on <html> (app.css base layer). */
 	--accent-contrast: #ffffff;
 	--snow-rgb: 248, 250, 252;
+	--ambient-ruby: rgba(225, 29, 72, 0.14);
+	--ambient-gold: rgba(245, 176, 65, 0.12);
 }
 
 [data-theme='frosted_porcelain'] {
@@ -60,6 +64,9 @@
 	--accent-contrast: #ffffff;
 	/* Slate flakes: white snow would vanish on a snow-white background. */
 	--snow-rgb: 71, 85, 105;
+	/* Light theme: the glow stays barely-there — it must tint, not dirty. */
+	--ambient-ruby: rgba(190, 18, 60, 0.06);
+	--ambient-gold: rgba(180, 83, 9, 0.05);
 }
 
 [data-theme='nordic_pine'] {
@@ -76,6 +83,8 @@
 	/* Dark text on the green CTA (white on #10b981 fails contrast). */
 	--accent-contrast: #040c09;
 	--snow-rgb: 224, 242, 234;
+	--ambient-ruby: rgba(225, 29, 72, 0.1);
+	--ambient-gold: rgba(251, 191, 36, 0.1);
 }
 
 [data-theme='cupid_rose'] {
@@ -92,6 +101,8 @@
 	/* Dark text on the light-pink CTA. */
 	--accent-contrast: #0c0509;
 	--snow-rgb: 253, 235, 244;
+	--ambient-ruby: rgba(251, 113, 133, 0.14);
+	--ambient-gold: rgba(253, 224, 71, 0.1);
 }
 
 /* ==========================================================================
@@ -128,9 +139,16 @@
 @layer base {
 	/* The root background sits BEHIND the fixed SnowCanvas (-z-10):
 	   painting it on <html> keeps the canvas visible above the backdrop
-	   while normal content stays above the canvas. */
+	   while normal content stays above the canvas. The Stage 16B ambient
+	   glow lives in the same background — a fixed ruby/gold wash in the
+	   top zone, tinted per theme via --ambient-ruby/--ambient-gold. */
 	html {
 		background-color: var(--bg-base);
+		background-image:
+			radial-gradient(ellipse 62% 46% at 16% -8%, var(--ambient-ruby), transparent 72%),
+			radial-gradient(ellipse 48% 38% at 88% -10%, var(--ambient-gold), transparent 72%);
+		background-repeat: no-repeat;
+		background-attachment: fixed;
 		color-scheme: dark;
 	}
 
@@ -157,4 +175,94 @@
 	.mono {
 		font-family: var(--font-mono);
 	}
+
+	/* Press feedback on every button (Stage 16B micro-animations):
+	   a uniform 2% press-in, no transition — native-app feel. Disabled
+	   buttons stay still. */
+	button:not(:disabled):active {
+		transform: scale(0.98);
+	}
+}
+
+/* ==========================================================================
+ * 4. Micro-animations (Stage 16B) — all gated behind prefers-reduced-motion.
+ * ========================================================================== */
+
+/* Staggered fade-up for the top-level cards: pages put .stagger on their
+   root; each direct child rises with a small delay. */
+@keyframes fade-up {
+	from {
+		opacity: 0;
+		transform: translateY(10px);
+	}
+	to {
+		opacity: 1;
+		transform: translateY(0);
+	}
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.stagger > * {
+		animation: fade-up 0.5s cubic-bezier(0.22, 0.8, 0.36, 1) both;
+	}
+	.stagger > *:nth-child(2) {
+		animation-delay: 0.07s;
+	}
+	.stagger > *:nth-child(3) {
+		animation-delay: 0.14s;
+	}
+	.stagger > *:nth-child(4) {
+		animation-delay: 0.21s;
+	}
+	.stagger > *:nth-child(n + 5) {
+		animation-delay: 0.28s;
+	}
+}
+
+/* Thin shimmer sweep on the main CTA (home «Создать комнату»). */
+.cta-shimmer {
+	position: relative;
+	overflow: hidden;
+}
+
+.cta-shimmer::after {
+	content: '';
+	position: absolute;
+	inset: 0;
+	transform: translateX(-130%) skewX(-18deg);
+	background: linear-gradient(
+		90deg,
+		transparent,
+		rgba(255, 255, 255, 0.18),
+		transparent
+	);
+	width: 60%;
+	animation: cta-shimmer 3.4s ease-in-out infinite;
+	pointer-events: none;
+}
+
+@keyframes cta-shimmer {
+	0%,
+	55% {
+		transform: translateX(-130%) skewX(-18deg);
+	}
+	90%,
+	100% {
+		transform: translateX(320%) skewX(-18deg);
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.cta-shimmer::after {
+		animation: none;
+		opacity: 0;
+	}
+}
+
+/* Live glow of the selected CupidMatrix cell — accent-tinted, tight
+   radius, no "lamp" bloom (Stage 16B). */
+.glow-accent {
+	box-shadow:
+		0 0 0 1px color-mix(in srgb, var(--accent-primary) 60%, transparent),
+		0 0 10px color-mix(in srgb, var(--accent-primary) 35%, transparent);
 }

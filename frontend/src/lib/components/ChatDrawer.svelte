@@ -550,8 +550,7 @@
 {#if threadsState === 'ready' && threads.length > 0}
 	<!-- Closed state: the two thread rows, always on the room screen. -->
 	<section class="rounded-card border border-subtle bg-surface p-6">
-		<h2 class="flex items-center gap-2 text-sm font-bold uppercase tracking-widest text-secondary">
-			<MessageCircle size={16} aria-hidden="true" />
+		<h2 class="text-sm font-bold uppercase tracking-widest text-secondary">
 			Анонимные чаты
 		</h2>
 		<p class="mt-2 text-xs leading-5 text-secondary">
@@ -639,7 +638,7 @@
 			aria-modal="true"
 			aria-label="Анонимный чат"
 			tabindex="-1"
-			class="relative flex h-[50dvh] w-full flex-col overflow-hidden rounded-t-card border border-subtle bg-surface sm:mx-auto sm:max-w-[560px] sm:h-[70dvh]"
+			class="relative flex h-[82dvh] w-full flex-col overflow-hidden rounded-t-card border border-subtle bg-surface sm:mx-auto sm:max-w-[560px] sm:h-[70dvh]"
 		>
 			<!-- Thread switcher: exactly the two roles a drawn participant has. -->
 			<header class="flex items-center justify-between gap-2 border-b border-subtle px-3 py-2">

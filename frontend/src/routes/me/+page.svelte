@@ -10,18 +10,14 @@
 	import {
 		BadgeCheck,
 		Bell,
-		BellRing,
 		Check,
 		Copy,
-		Gift,
 		Info,
-		KeyRound,
 		LoaderCircle,
 		LogIn,
 		LogOut,
 		Send,
 		Smartphone,
-		Users,
 		X
 	} from 'lucide-svelte';
 
@@ -243,7 +239,7 @@
 	<title>Профиль · Wenyro</title>
 </svelte:head>
 
-<div class="space-y-6">
+<div class="stagger space-y-6">
 	{#if auth.phase === 'init' || auth.phase === 'loading'}
 		<section class="rounded-card border border-subtle bg-surface p-6">
 			<p class="flex items-center gap-2 text-sm text-secondary">
@@ -333,8 +329,7 @@
 
 		<!-- My rooms: LOCAL device list (the backend has no "my rooms" endpoint). -->
 		<section class="rounded-card border border-subtle bg-surface p-6">
-			<h2 class="flex items-center gap-2 text-sm font-bold uppercase tracking-widest text-secondary">
-				<Users size={16} aria-hidden="true" />
+			<h2 class="text-sm font-bold uppercase tracking-widest text-secondary">
 				Мои комнаты
 			</h2>
 			<p class="mt-2 text-xs text-secondary">
@@ -400,8 +395,7 @@
 		<!-- Permanent (room-independent) wishlist. -->
 		<section class="rounded-card border border-subtle bg-surface p-6">
 			<div class="flex flex-wrap items-center justify-between gap-3">
-				<h2 class="flex items-center gap-2 text-sm font-bold uppercase tracking-widest text-secondary">
-					<Gift size={16} aria-hidden="true" />
+				<h2 class="text-sm font-bold uppercase tracking-widest text-secondary">
 					Мой вишлист
 				</h2>
 				<button
@@ -426,8 +420,7 @@
 
 		<!-- Telegram binding (web users; Mini App users are auto-linked). -->
 		<section class="rounded-card border border-subtle bg-surface p-6">
-			<h2 class="flex items-center gap-2 text-sm font-bold uppercase tracking-widest text-secondary">
-				<Send size={16} aria-hidden="true" />
+			<h2 class="text-sm font-bold uppercase tracking-widest text-secondary">
 				Telegram
 			</h2>
 
@@ -450,7 +443,6 @@
 							<LoaderCircle size={16} class="animate-spin" aria-hidden="true" />
 							Создаём ссылку…
 						{:else}
-							<KeyRound size={16} aria-hidden="true" />
 							Привязать Telegram
 						{/if}
 					</button>
@@ -504,12 +496,7 @@
 
 		<!-- Browser Web Push. -->
 		<section class="rounded-card border border-subtle bg-surface p-6">
-			<h2 class="flex items-center gap-2 text-sm font-bold uppercase tracking-widest text-secondary">
-				{#if pushSubscribed}
-					<BellRing size={16} aria-hidden="true" />
-				{:else}
-					<Bell size={16} aria-hidden="true" />
-				{/if}
+			<h2 class="text-sm font-bold uppercase tracking-widest text-secondary">
 				Уведомления браузера
 			</h2>
 			<p class="mt-3 text-sm text-secondary">

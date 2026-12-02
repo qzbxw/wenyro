@@ -58,16 +58,11 @@
 		ArrowRight,
 		BadgeCheck,
 		Copy,
-		Crown,
 		EyeOff,
-		Gift,
 		LoaderCircle,
 		LogIn,
-		PartyPopper,
 		RotateCw,
-		Share2,
-		Users,
-		Wand2
+		Share2
 	} from 'lucide-svelte';
 
 	const code = $derived(page.params.code ?? '');
@@ -529,7 +524,7 @@
 	<title>{room ? `${room.title} · Wenyro` : 'Комната · Wenyro'}</title>
 </svelte:head>
 
-<div class="space-y-6">
+<div class="stagger space-y-6">
 	{#if loading && room === null}
 		<section class="rounded-card border border-subtle bg-surface p-6">
 			<p class="flex items-center gap-2 text-sm text-secondary">
@@ -570,7 +565,6 @@
 		<!-- Anonymous / non-participant: the compact public card. -->
 		<section class="rounded-card border border-subtle bg-surface p-6">
 			<span class="inline-flex items-center gap-2 rounded-pill bg-elevated px-3 py-1 text-xs font-bold text-secondary ring-1 ring-subtle">
-				<Gift size={14} class="text-gold" aria-hidden="true" />
 				{room.status === 'lobby' ? 'Идёт набор участников' : 'Жеребьёвка проведена'}
 			</span>
 			<h1 class="mt-4 text-2xl font-extrabold leading-tight text-primary">{room.title}</h1>
@@ -710,10 +704,7 @@
 					</span>
 				{/if}
 				<span>{pluralParticipants(room.participants_count)}</span>
-				<span class="inline-flex items-center gap-1.5">
-					<Crown size={14} class="text-gold" aria-hidden="true" />
-					{PLANS.find((plan) => plan.code === room.plan_code)?.label ?? room.plan_code}
-				</span>
+				<span>тариф «{PLANS.find((plan) => plan.code === room.plan_code)?.label ?? room.plan_code}»</span>
 			</div>
 			<div class="mt-4 flex flex-wrap gap-2">
 				<button
@@ -730,7 +721,6 @@
 						onclick={() => (upgrade = { open: true, highlight: null, feature: null })}
 						class="inline-flex items-center gap-2 rounded-btn border border-gold bg-gold/15 px-4 py-2 text-sm font-bold text-primary transition-colors duration-200 hover:border-gold"
 					>
-						<Crown size={16} class="text-gold" aria-hidden="true" />
 						Улучшить тариф
 					</button>
 				{/if}
@@ -810,8 +800,7 @@
 		<!-- Organizer panel: only with organizer evidence, lobby only. -->
 		{#if room.status === 'lobby' && organizer === true}
 			<section class="rounded-card border border-subtle bg-surface p-6">
-				<h2 class="flex items-center gap-2 text-sm font-bold uppercase tracking-widest text-secondary">
-					<PartyPopper size={16} aria-hidden="true" />
+				<h2 class="text-sm font-bold uppercase tracking-widest text-secondary">
 					Панель организатора
 				</h2>
 				<p class="mt-2 text-xs leading-5 text-secondary">
@@ -855,7 +844,6 @@
 							<LoaderCircle size={18} class="animate-spin" aria-hidden="true" />
 							Бросаем жребий…
 						{:else}
-							<Wand2 size={18} aria-hidden="true" />
 							Запустить жеребьёвку
 						{/if}
 					</button>
@@ -877,8 +865,7 @@
 		<!-- Director matrix (director mode only; honest never requests it). -->
 		{#if showMatrix}
 			<section class="rounded-card border border-subtle bg-surface p-6">
-				<h2 class="flex items-center gap-2 text-sm font-bold uppercase tracking-widest text-secondary">
-					<Users size={16} aria-hidden="true" />
+				<h2 class="text-sm font-bold uppercase tracking-widest text-secondary">
 					Прогресс подарков
 				</h2>
 				{#if matrixState === 'loading'}
@@ -942,8 +929,7 @@
 
 		<!-- Participants. -->
 		<section class="rounded-card border border-subtle bg-surface p-6">
-			<h2 class="flex items-center gap-2 text-sm font-bold uppercase tracking-widest text-secondary">
-				<Users size={16} aria-hidden="true" />
+			<h2 class="text-sm font-bold uppercase tracking-widest text-secondary">
 				Участники
 			</h2>
 			{#if room.participants === undefined || room.participants.length === 0}
@@ -1004,8 +990,7 @@
 		<!-- My room-scoped wishlist. -->
 		<section class="rounded-card border border-subtle bg-surface p-6">
 			<div class="flex flex-wrap items-center justify-between gap-3">
-				<h2 class="flex items-center gap-2 text-sm font-bold uppercase tracking-widest text-secondary">
-					<Gift size={16} aria-hidden="true" />
+				<h2 class="text-sm font-bold uppercase tracking-widest text-secondary">
 					Мои пожелания для этой комнаты
 				</h2>
 				<button
@@ -1019,8 +1004,7 @@
 				</button>
 			</div>
 			<p class="mt-2 text-xs leading-5 text-secondary">
-				Эти пожелания увидит ваш Тайный Санта. Сохранённые позиции сервер списком не
-				отдаёт — но они в сохранности и точно дойдут адресату.
+				Эти пожелания увидит только ваш Тайный Санта — по ним он и выберет подарок.
 			</p>
 			<WishlistEditor
 				roomCode={code}

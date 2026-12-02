@@ -8,11 +8,10 @@
 	 *   returns exactly these (room_id NULL) and the editor loads them.
 	 * - roomCode set: items are created scoped to that room
 	 *   (POST /wishlist {room_code}) so the assigned Santa sees them via
-	 *   GET /rooms/{code}/my-assignment. The backend has NO endpoint that
-	 *   lists a user's room-scoped items back (GET /wishlist filters
-	 *   room_id IS NULL), so the room editor starts empty and accumulates
-	 *   this session's additions — the `filled` prop keeps the empty state
-	 *   honest when the server already has saved wishes.
+	 *   GET /rooms/{code}/my-assignment, and since Stage 16A the editor
+	 *   loads them back with GET /wishlist?room_code=… (the caller's own
+	 *   items in that room, same serializer; 404 room_not_found /
+	 *   not_a_participant when the room is gone or access changed).
 	 *
 	 * URL paste → debounced POST /wishlist/parse-url → prefilled form
 	 * (parsed:false is a SOFT failure — the user just fills fields by
@@ -28,7 +27,6 @@
 		Image as ImageIcon,
 		LoaderCircle,
 		Pencil,
-		Sparkles,
 		Trash2,
 		Upload,
 		X
@@ -84,7 +82,9 @@
 	let confirmDeleteId = $state<string | null>(null);
 
 	$effect(() => {
-		if (!isRoomMode) void loadWishlist();
+		// Both scopes have a list endpoint now (Stage 16A added room_code):
+		// global on /me, room-scoped in the room editor.
+		void loadWishlist();
 	});
 
 	// Closing the form clears its draft (mirrors the old /me toggle behavior).
@@ -115,15 +115,18 @@
 		if (isRoomMode) onItemsChange?.(wishlist.length > 0);
 	}
 
-	// --- load (global scope only) ------------------------------------------------
+	// --- load (global or room scope) ------------------------------------------------
 
 	async function loadWishlist(): Promise<void> {
 		wishlistLoading = true;
 		wishlistError = null;
 		try {
-			wishlist = (await api.wishlist.list()).items;
-		} catch {
-			wishlistError = 'Не удалось загрузить вишлист — сервис недоступен или произошла ошибка.';
+			wishlist = (await api.wishlist.list(isRoomMode && roomCode !== undefined ? roomCode : undefined)).items;
+		} catch (err) {
+			wishlistError =
+				err instanceof ApiError && err.status === 404
+					? 'Комната недоступна для вашего профиля — обновите страницу комнаты.'
+					: 'Не удалось загрузить вишлист — сервис недоступен или произошла ошибка.';
 		} finally {
 			wishlistLoading = false;
 		}
@@ -346,8 +349,6 @@
 				>
 					{#if parsing}
 						<LoaderCircle size={14} class="animate-spin" aria-hidden="true" />
-					{:else}
-						<Sparkles size={14} class="text-gold" aria-hidden="true" />
 					{/if}
 					Разобрать
 				</button>
@@ -460,20 +461,18 @@
 	<p role="alert" class="mt-4 rounded-input border border-accent/40 bg-accent/10 px-3 py-2 text-xs text-primary">
 		{wishlistError}
 	</p>
-	<!-- Room mode has no list endpoint to retry — the message is dismissible only. -->
 	<button
 		type="button"
-		onclick={() => (isRoomMode ? (wishlistError = null) : void loadWishlist())}
+		onclick={() => void loadWishlist()}
 		class="mt-3 inline-flex items-center gap-1.5 rounded-btn border border-subtle bg-elevated px-3 py-1.5 text-xs font-bold text-primary"
 	>
-		{isRoomMode ? 'Понятно' : 'Повторить'}
+		Повторить
 	</button>
 {:else if wishlist.length === 0}
 	<p class="mt-4 rounded-input border border-dashed border-subtle bg-elevated px-4 py-6 text-center text-sm leading-6 text-secondary">
 		{#if isRoomMode}
 			{#if filled}
-				Ваши пожелания уже сохранены — Тайный Санта их видит. Ниже — добавленное за этот
-				визит; список сохранённого сервер пока не отдаёт.
+				Ваши пожелания уже сохранены — Тайный Санта их видит. Добавьте ещё, если что-то забылось.
 			{:else}
 				Пожелания этой комнаты видит только ваш Тайный Санта.
 				Добавьте первое — по ссылке или вручную.
