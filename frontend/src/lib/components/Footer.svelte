@@ -2,8 +2,7 @@
 	/**
 	 * Compliance footer — rendered in +layout.svelte, so EVERY route carries
 	 * the three legal links and the support contact (Stage 13 owner
-	 * directive). Legal texts live under /legal/*; the final lawyer-reviewed
-	 * wording is inserted by the owner.
+	 * directive). Full legal texts live under /legal/*.
 	 */
 	import { FileText, Mail, ShieldCheck, Wallet } from 'lucide-svelte';
 

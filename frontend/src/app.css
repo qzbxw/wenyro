@@ -140,16 +140,27 @@
 	/* The root background sits BEHIND the fixed SnowCanvas (-z-10):
 	   painting it on <html> keeps the canvas visible above the backdrop
 	   while normal content stays above the canvas. The Stage 16B ambient
-	   glow lives in the same background — a fixed ruby/gold wash in the
-	   top zone, tinted per theme via --ambient-ruby/--ambient-gold. */
+	   glow is a separate position:fixed pseudo-element layer — not a
+	   background-attachment:fixed image, which some iOS WebKit builds
+	   repaint on every scroll. A fixed layer scrolls for free: the glow
+	   stays a ruby/gold wash in the viewport's top zone, tinted per theme
+	   via --ambient-ruby/--ambient-gold. */
 	html {
 		background-color: var(--bg-base);
+		color-scheme: dark;
+	}
+
+	html::before {
+		content: '';
+		position: fixed;
+		/* Cover the viewport once; the layer itself never moves on scroll. */
+		inset: 0;
+		z-index: -20; /* behind SnowCanvas (-10) and all content */
+		pointer-events: none;
 		background-image:
 			radial-gradient(ellipse 62% 46% at 16% -8%, var(--ambient-ruby), transparent 72%),
 			radial-gradient(ellipse 48% 38% at 88% -10%, var(--ambient-gold), transparent 72%);
 		background-repeat: no-repeat;
-		background-attachment: fixed;
-		color-scheme: dark;
 	}
 
 	html[data-theme='frosted_porcelain'] {
