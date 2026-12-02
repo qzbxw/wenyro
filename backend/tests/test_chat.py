@@ -590,7 +590,11 @@ async def test_ws_idle_sockets_hold_no_db_checkout(
         asyncio.create_task(anyio.to_thread.run_sync(sock_job))
         for _ in range(n_sockets)
     ]
-    deadline = time.monotonic() + WS_JOB_TIMEOUT
+    # Readiness wait gets its own generous budget: under a loaded CI host the
+    # 16 thread-pool handshakes can be slow to all report ready, and a tight
+    # deadline here flakes the test without testing anything new (the real
+    # assertions are: all 16 ready, and 0 DB checkouts while idle).
+    deadline = time.monotonic() + 2 * WS_JOB_TIMEOUT
     while len(ready) < n_sockets:
         assert time.monotonic() < deadline, f"only {len(ready)} sockets became ready"
         await asyncio.sleep(0.01)
