@@ -828,3 +828,45 @@ async def test_director_matrix_cupid_403(client) -> None:
             f"/api/v1/rooms/{room['code']}/director-matrix", headers=_h(tokens[0])
         )
     assert resp.status_code == 403
+
+
+# --- Stage 17: GET /rooms/mine -----------------------------------------------
+
+
+async def test_rooms_mine_requires_auth(client) -> None:
+    async with client() as ac:
+        resp = await ac.get("/api/v1/rooms/mine")
+    assert resp.status_code == 401
+
+
+async def test_rooms_mine_organized_only_newest_first(client, db_session) -> None:
+    organizer = await _guest(client)
+    joiner = await _guest(client)
+    room1 = await _make_room(client, organizer)
+    room2 = await _make_room(client, organizer)
+    # The organizer joins nothing; the joiner organizes nothing but joins both.
+    assert (await _join(client, joiner, room1["code"])).status_code == 201
+    assert (await _join(client, joiner, room2["code"])).status_code == 201
+    await _set_plan(db_session, room1["code"], "cupid_plus")
+
+    async with client() as ac:
+        resp = await ac.get("/api/v1/rooms/mine", headers=_h(organizer))
+    assert resp.status_code == 200, resp.text
+    rooms = resp.json()["rooms"]
+    assert [r["code"] for r in rooms] == [room2["code"], room1["code"]]
+    for entry in rooms:
+        assert set(entry) == {
+            "code",
+            "title",
+            "plan_code",
+            "max_participants",
+            "created_at",
+        }
+    assert rooms[0]["plan_code"] == "free"
+    assert rooms[1]["plan_code"] == "cupid_plus"
+    assert rooms[1]["max_participants"] == 10
+
+    # Participation alone does not list rooms.
+    async with client() as ac:
+        resp = await ac.get("/api/v1/rooms/mine", headers=_h(joiner))
+    assert resp.json() == {"rooms": []}

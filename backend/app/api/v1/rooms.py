@@ -266,6 +266,37 @@ async def create_room(
     }
 
 
+@router.get("/rooms/mine")
+async def list_my_rooms(
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Rooms the caller ORGANIZES (Stage 17 public checkout room picker).
+
+    JWT-auth (401 anonymous); participation alone does NOT count. One query,
+    newest first, exact five-key field set (zero-leak by construction).
+    """
+    rooms = (
+        await db.execute(
+            select(Room)
+            .where(Room.organizer_id == user.id)
+            .order_by(Room.created_at.desc())
+        )
+    ).scalars().all()
+    return {
+        "rooms": [
+            {
+                "code": room.code,
+                "title": room.title,
+                "plan_code": room.plan_code,
+                "max_participants": room.max_participants,
+                "created_at": room.created_at.isoformat(),
+            }
+            for room in rooms
+        ]
+    }
+
+
 @router.get("/rooms/{code}")
 async def get_room(
     code: str,

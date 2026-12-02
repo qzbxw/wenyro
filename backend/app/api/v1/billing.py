@@ -1,4 +1,4 @@
-"""Billing endpoints (Stage 11): create-order and provider webhooks.
+"""Billing endpoints (Stage 11, amended Stage 17): create-order and webhooks.
 
 Contract:
 - POST /billing/create-order — organizer-only (403 otherwise, 401 unauth),
@@ -11,15 +11,31 @@ Contract:
   and concurrent create-orders serialize. Charge 0 (100% promo) pays
   the order immediately in the same transaction and applies the plan — no
   provider call, payment_url null. Otherwise the order is flushed, the
-  provider asked for a payment URL and everything commits atomically; if the
-  provider is not configured (CasheraNotConfigured) the transaction rolls
-  back: NO order row, NO promo use consumed, 503 provider_not_configured.
-- POST /billing/webhook/{provider} — provider-signed, NOT JWT-authenticated
-  (the HMAC signature is the only authentication; providers post here
-  directly). Signature check over the RAW body, fail -> 403. Idempotent: the
+  provider asked for a payment URL and everything commits atomically.
+  STAGE 17 CHANGE: a provider that cannot produce the payment form (cashera
+  without CASHERA_API_KEY, or unreachable/failing) NO LONGER rolls back —
+  the pending order row, the consumed promo use and the room state stay
+  committed ("висящий" pending order for the compliance review; the
+  operator reopens checkout after key activation), and the 200 response
+  carries `provider_state: "not_configured" | "unavailable"` with
+  `payment_url: null` plus order details (amount_rub, plan_code, room_code,
+  email when known) for the status screen. A configured, healthy mock
+  behaves exactly as before (payment_url present, no provider_state key).
+  For cashera orders `provider_order_id = str(order.id)` so the webhook's
+  external_id links back without a stored transaction uuid.
+- POST /billing/webhook/{provider} — provider-authenticated, NOT
+  JWT-authenticated (Stage 17: `verify_webhook_headers` over the request
+  headers — mock keeps the raw-body X-Signature HMAC, cashera checks
+  X-Api-Key + X-Secret constant-time; failure -> provider.auth_error_status
+  (403 mock / 401 cashera)). Fail-closed on empty secrets. Idempotent: the
   order row is SELECT ... FOR UPDATE'd; an already-paid order short-circuits
   to {"status": "already_paid"} with zero side effects (no duplicate plan
-  application, no duplicate notification). "paid" transitions the order,
+  application, no duplicate notification). An `{"ignored": True}` parse
+  result (cashera webhook.test / unknown event) answers
+  {"status": "ignored"} BEFORE any order lookup or validation. Cashera
+  payload amount/currency echoes (present = not None) are validated against
+  order.amount_rub * 100 / "RUB"; mismatch -> 400 {"detail":
+  "webhook_mismatch"} with no state change. "paid" transitions the order,
   upgrades the room (plan_code + max_participants from PLAN_LIMITS) and
   notifies the organizer — notification dispatched after commit, awaited,
   10s-capped (Stage 08 chat_bridge convention). "failed" -> order failed, no
@@ -29,8 +45,8 @@ Contract:
   later webhook on one) is a terminal idempotent no-op
   {"status": "already_refunded"} — refunded orders are never resurrected.
 
-Zero-leak: signatures and secrets are never logged; parse errors never echo
-the raw body.
+Zero-leak: signatures, api keys and secrets are never logged; parse errors
+never echo the raw body.
 """
 
 import logging
@@ -42,13 +58,14 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.v1.rooms import get_optional_user
 from app.core.config import get_settings
 from app.core.database import async_session_factory, get_db
 from app.core.security import get_current_user
 from app.models.billing import Order, PromoCode
 from app.models.room import Room
 from app.models.user import User
-from app.schemas.billing import CreateOrderRequest
+from app.schemas.billing import CreateOrderRequest, PromoPreviewRequest
 from app.services import notifier
 from app.services.payments.base import (
     KNOWN_PROVIDERS,
@@ -58,7 +75,7 @@ from app.services.payments.base import (
     PaymentProvider,
     get_payment_provider,
 )
-from app.services.payments.cashera import CasheraNotConfigured
+from app.services.payments.cashera import CasheraNotConfigured, CasheraUnavailable
 
 router = APIRouter(tags=["billing"])
 
@@ -123,7 +140,12 @@ async def create_order(
         )
     ).scalar_one_or_none()
     if pending is not None:
-        raise HTTPException(status_code=409, detail="pending_order_exists")
+        # The structured detail carries the pending order id so the checkout
+        # UI can cancel-and-retry in one click (Stage 17).
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "pending_order_exists", "order_id": str(pending)},
+        )
 
     target = body.plan_code
     if target not in PLAN_LIMITS:
@@ -189,23 +211,129 @@ async def create_order(
     )
     db.add(order)
     await db.flush()  # materialize order PK/provider_order_id for the provider
+    # create_payment reads order.room.code for the description: bind the
+    # already-loaded room in memory (FK unchanged, no extra IO).
+    order.room = room
+    # Stage 17: cashera webhooks link via external_id = str(order.id) — the
+    # transaction uuid is never stored. Mock keeps its random uuid hex body.
+    if settings.payment_provider == "cashera":
+        order.provider_order_id = str(order.id)
+        await db.flush()
     provider = get_payment_provider(settings)
+    provider_state: str | None = None
     try:
         payment_url = await provider.create_payment(order)
-    except CasheraNotConfigured:
-        # Clean rollback: no order row, no promo use consumed, no half-state.
-        await db.rollback()
-        raise HTTPException(
-            status_code=503, detail="provider_not_configured"
-        ) from None
+    except (CasheraNotConfigured, CasheraUnavailable) as err:
+        # Stage 17 contract: the pending order (and the consumed promo use)
+        # STAY COMMITTED — the payment form appears after the operator
+        # activates the key and reopens checkout. No rollback, no 500.
+        provider_state = (
+            "not_configured"
+            if isinstance(err, CasheraNotConfigured)
+            else "unavailable"
+        )
+        payment_url = None
     if promo is not None:
         await _consume_promo(db, promo.code)
     await db.commit()
+    if provider_state is not None:
+        response: dict = {
+            "order_id": str(order.id),
+            "payment_url": None,
+            "status": "pending",
+            "provider_state": provider_state,
+            "amount_rub": order.amount_rub,
+            "plan_code": order.plan_code,
+            "room_code": room.code,
+        }
+        if user.email:
+            response["email"] = user.email
+        return response
     return {
         "order_id": str(order.id),
         "payment_url": payment_url,
         "status": "pending",
     }
+
+
+@router.post("/billing/orders/{order_id}/cancel")
+async def cancel_order(
+    order_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Cancel the caller's own PENDING order (Stage 17 checkout 409 flow:
+    «Отменить и продолжить»). Paid/refunded/failed orders are NOT
+    cancellable — 409 order_not_pending; foreign orders are 403 (ownership,
+    not organizer-hood, is checked). A cancelled order becomes "failed" so
+    the one-pending-per-room guard releases."""
+    order = await db.get(Order, order_id)
+    if order is None:
+        raise HTTPException(status_code=404, detail="order_not_found")
+    if order.user_id != user.id:
+        raise HTTPException(status_code=403, detail="not_order_owner")
+    if order.status != "pending":
+        raise HTTPException(status_code=409, detail="order_not_pending")
+    order.status = "failed"
+    await db.commit()
+    return {"status": "cancelled"}
+
+
+@router.post("/billing/promo-preview")
+async def promo_preview(
+    body: PromoPreviewRequest,
+    user: User | None = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Public checkout preview (Stage 17): anonymous callers are allowed and
+    NOTHING is ever consumed here (unlike create-order).
+
+    - unknown plan_code -> 422 unknown_plan_code;
+    - a room_code is accepted ONLY from an authenticated organizer: anonymous
+      -> 401, unknown room -> 404 room_not_found, non-organizer -> 403
+      not_organizer;
+    - invalid/expired/maxed promo -> SOFT 200 {"valid": false, "reason":
+      "promo_invalid"} (a red error on preview would be hostile — the buyer
+      can simply erase the code);
+    - valid -> {"valid": true, "amount_rub"}: current = the room's plan price
+      when an organizer room is given, else 0 (a brand-new room); target =
+      grant_plan when the promo grants one, else plan_code; charge =
+      ceil((target - current) * (100 - discount) / 100), never negative (a
+      same/lower target previews 0 — create-order still enforces its own
+      already_have_plan / downgrade rules).
+    """
+    if body.plan_code not in PLAN_LIMITS:
+        raise HTTPException(status_code=422, detail="unknown_plan_code")
+    current_price = 0
+    if body.room_code is not None:
+        if user is None:
+            raise HTTPException(status_code=401, detail="not_authenticated")
+        room = (
+            await db.execute(select(Room).where(Room.code == body.room_code))
+        ).scalar_one_or_none()
+        if room is None:
+            raise HTTPException(status_code=404, detail="room_not_found")
+        if room.organizer_id != user.id:
+            raise HTTPException(status_code=403, detail="not_organizer")
+        current_price = PLAN_PRICES[room.plan_code]
+    target = body.plan_code
+    discount = 0
+    if body.promo_code:
+        promo = await db.get(PromoCode, body.promo_code)
+        now = datetime.now(UTC)
+        if promo is not None and (
+            promo.used_count >= promo.max_uses
+            or (promo.expires_at is not None and promo.expires_at <= now)
+        ):
+            promo = None
+        if promo is None:
+            return {"valid": False, "reason": "promo_invalid"}
+        discount = promo.discount_percent
+        if promo.grant_plan is not None:
+            target = promo.grant_plan
+    target_price = PLAN_PRICES[target]
+    charge = max(0, math.ceil((target_price - current_price) * (100 - discount) / 100))
+    return {"valid": True, "amount_rub": charge}
 
 
 @router.post("/billing/webhook/{provider}")
@@ -217,15 +345,22 @@ async def billing_webhook(
     if provider not in KNOWN_PROVIDERS:
         raise HTTPException(status_code=404, detail="unknown_provider")
     raw_body = await request.body()
-    signature = request.headers.get("X-Signature") or ""
     payment_provider: PaymentProvider = get_payment_provider(get_settings(), provider)
-    # Fail-closed: no/invalid signature -> 403, nothing parsed or applied.
-    if not payment_provider.verify_webhook_signature(raw_body, signature):
-        raise HTTPException(status_code=403, detail="invalid_signature")
+    # Fail-closed: no/invalid credentials -> provider's auth error status
+    # (403 for body-HMAC dialects like mock, 401 for cashera's header keys),
+    # nothing parsed or applied.
+    if not payment_provider.verify_webhook_headers(request.headers, raw_body):
+        raise HTTPException(
+            status_code=payment_provider.auth_error_status, detail="invalid_signature"
+        )
     try:
         payload = payment_provider.parse_webhook(raw_body)
     except ValueError:
         raise HTTPException(status_code=400, detail="invalid_webhook") from None
+    if payload.get("ignored"):
+        # Cashera webhook.test / unknown event types: acknowledged without
+        # any order lookup or validation.
+        return {"status": "ignored"}
 
     result = await db.execute(
         select(Order)
@@ -238,6 +373,23 @@ async def billing_webhook(
     order = result.scalar_one_or_none()
     if order is None:
         raise HTTPException(status_code=404, detail="order_not_found")
+
+    # Cashera echo validation (Stage 17): when the payload carries an
+    # amount/currency (not None), each present field must match the order —
+    # mismatch -> 400 with NO state change. Mock-dialect payloads carry
+    # neither field and skip the check entirely.
+    webhook_amount = payload.get("amount")
+    webhook_currency = payload.get("currency")
+    if (webhook_amount is not None and webhook_amount != order.amount_rub * 100) or (
+        webhook_currency is not None and webhook_currency != "RUB"
+    ):
+        logger.warning(
+            "webhook mismatch for order %s: amount=%r currency=%r",
+            order.id,
+            webhook_amount,
+            webhook_currency,
+        )
+        raise HTTPException(status_code=400, detail="webhook_mismatch")
 
     if order.status == "paid" and payload["status"] != "refunded":
         # Idempotency for duplicate paid/failed deliveries: zero side

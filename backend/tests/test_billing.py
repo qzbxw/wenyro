@@ -13,7 +13,9 @@ import json
 import uuid
 from datetime import UTC, datetime, timedelta
 
+import httpx
 import pytest
+from pydantic import SecretStr
 from sqlalchemy import func, select
 
 from app.models.billing import Order, PromoCode
@@ -412,9 +414,10 @@ async def test_webhook_signature_and_routing_failures(client, db_session):
     # Unknown provider_order_id -> 404.
     resp = await _post_webhook(client, "mock", {"provider_order_id": "x" * 32, "status": "paid"})
     assert resp.status_code == 404
-    # Order of a different provider -> 404 (provider-order-id mismatch).
+    # Order of a different provider -> provider mismatch (cashera answers
+    # 401 for its header-dialect auth failure before any lookup).
     resp = await _post_webhook(client, "cashera", payload)
-    assert resp.status_code == 403  # fail-closed before lookup
+    assert resp.status_code == 401  # fail-closed before lookup
     order.provider = "other"
     await db_session.commit()
     resp = await _post_webhook(client, "mock", payload)
@@ -544,7 +547,9 @@ async def test_second_create_order_409_until_paid(client, db_session):
     assert first.status_code == 200
     second = await _create_order(client, organizer, room, "office_60")
     assert second.status_code == 409
-    assert second.json() == {"detail": "pending_order_exists"}
+    body = second.json()["detail"]
+    assert body["code"] == "pending_order_exists"
+    assert body["order_id"] == first.json()["order_id"]
     # After the first order's webhook pays, no pending is left -> new order OK.
     order = await db_session.get(Order, uuid.UUID(first.json()["order_id"]))
     resp = await _post_webhook(
@@ -584,40 +589,505 @@ async def test_parallel_create_orders_single_pending(client, db_session):
 
 
 # ---------------------------------------------------------------------------
-# cashera skeleton
+# cashera: Stage 17 contract (pending order survives an unconfigured/unavailable
+# provider)
 
 
-async def test_cashera_create_order_503_no_order_persisted(
+async def test_cashera_create_order_not_configured_keeps_pending(
     client, db_session, monkeypatch
 ):
-    _patch_settings(monkeypatch, payment_provider="cashera")
+    _patch_settings(monkeypatch, payment_provider="cashera", cashera_api_key="")
     organizer = await _guest(client)
     room = await _mk_room(client, organizer)
     await _set_room_plan(db_session, room, "cupid_plus")
     promo = await _mk_promo(db_session, discount_percent=50)
-    count_before = (
-        await db_session.execute(
-            select(func.count()).select_from(Order).where(Order.room_id == room.id)
-        )
-    ).scalar_one()
     resp = await _create_order(client, organizer, room, "team_25", promo)
-    assert resp.status_code == 503, resp.text
-    assert resp.json() == {"detail": "provider_not_configured"}
-    count_after = (
-        await db_session.execute(
-            select(func.count()).select_from(Order).where(Order.room_id == room.id)
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["payment_url"] is None
+    assert data["status"] == "pending"
+    assert data["provider_state"] == "not_configured"
+    assert data["amount_rub"] == 221  # ceil(441 * 50 / 100)
+    assert data["plan_code"] == "team_25"
+    assert data["room_code"] == room.code
+    order = await db_session.get(Order, uuid.UUID(data["order_id"]))
+    assert order is not None
+    assert order.status == "pending"
+    assert order.provider == "cashera"
+    assert order.provider_order_id == str(order.id)
+    # The promo use IS consumed (the order exists).
+    assert await _used_count(db_session, promo.code) == 1
+    # One pending order per room still applies: a retry is a 409.
+    resp = await _create_order(client, organizer, room, "team_25")
+    assert resp.status_code == 409
+    assert resp.json()["detail"]["code"] == "pending_order_exists"
+    assert resp.json()["detail"]["order_id"] == data["order_id"]
+
+
+async def test_cancel_order_releases_pending_guard(client, db_session, monkeypatch):
+    _patch_settings(monkeypatch, payment_provider="cashera", cashera_api_key="")
+    organizer = await _guest(client)
+    other = await _guest(client)
+    room = await _mk_room(client, organizer)
+    await _set_room_plan(db_session, room, "cupid_plus")
+    first = await _create_order(client, organizer, room, "team_25")
+    order_id = first.json()["order_id"]
+    # A stranger cannot cancel someone else's order.
+    async with client() as ac:
+        resp = await ac.post(
+            f"/api/v1/billing/orders/{order_id}/cancel", headers=_h(other)
         )
+    assert resp.status_code == 403
+    assert resp.json() == {"detail": "not_order_owner"}
+    # The owner cancels -> the guard releases and a new order can be created.
+    async with client() as ac:
+        resp = await ac.post(
+            f"/api/v1/billing/orders/{order_id}/cancel", headers=_h(organizer)
+        )
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"status": "cancelled"}
+    order = await db_session.get(Order, uuid.UUID(order_id))
+    assert order.status == "failed"
+    second = await _create_order(client, organizer, room, "team_25")
+    assert second.status_code == 200, second.text
+    # A paid/refunded/failed order cannot be cancelled again.
+    async with client() as ac:
+        resp = await ac.post(
+            f"/api/v1/billing/orders/{order_id}/cancel", headers=_h(organizer)
+        )
+    assert resp.status_code == 409
+    assert resp.json() == {"detail": "order_not_pending"}
+
+
+async def test_cashera_create_order_unavailable_keeps_pending(
+    client, db_session, monkeypatch
+):
+    _patch_settings(
+        monkeypatch,
+        payment_provider="cashera",
+        cashera_api_key="test-key",
+        app_public_url="https://wenyro.com",
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("boom", request=request)
+
+    _mock_cashera_transport(monkeypatch, handler)
+    organizer = await _guest(client)
+    room = await _mk_room(client, organizer)
+    await _set_room_plan(db_session, room, "cupid_plus")
+    resp = await _create_order(client, organizer, room, "team_25")
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["payment_url"] is None
+    assert data["provider_state"] == "unavailable"
+    assert data["status"] == "pending"
+    order = await db_session.get(Order, uuid.UUID(data["order_id"]))
+    assert order.status == "pending"
+    assert order.provider_order_id == str(order.id)
+
+
+def _mock_cashera_transport(monkeypatch, handler) -> list[httpx.Request]:
+    """Point CasheraProvider at an httpx.MockTransport; records requests."""
+    requests: list[httpx.Request] = []
+
+    def recording_handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return handler(request)
+
+    def build(self):
+        return httpx.AsyncClient(
+            transport=httpx.MockTransport(recording_handler), timeout=15.0
+        )
+
+    import app.services.payments.cashera as cashera_mod
+
+    monkeypatch.setattr(cashera_mod.CasheraProvider, "_build_client", build)
+    return requests
+
+
+async def test_cashera_create_payment_request_shape_and_url(
+    client, db_session, monkeypatch
+):
+    _patch_settings(
+        monkeypatch,
+        payment_provider="cashera",
+        cashera_api_key="test-key",
+        app_public_url="https://wenyro.com",
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            201, json={"payment_url": "https://pay.cashera.cash/t/abc", "uuid": "u1"}
+        )
+
+    requests = _mock_cashera_transport(monkeypatch, handler)
+    organizer = await _guest(client)
+    room = await _mk_room(client, organizer)
+    await _set_room_plan(db_session, room, "cupid_plus")
+    resp = await _create_order(client, organizer, room, "team_25")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["payment_url"] == "https://pay.cashera.cash/t/abc"
+    assert len(requests) == 1
+    request = requests[0]
+    assert str(request.url) == (
+        "https://api.cashera.cash/api/v1/integration/transactions"
+    )
+    assert request.headers["x-api-key"] == "test-key"
+    body = json.loads(request.content)
+    order = (
+        await db_session.execute(select(Order).where(Order.room_id == room.id))
     ).scalar_one()
-    assert count_after == count_before == 0
-    # Clean rollback: the promo use was NOT consumed.
-    assert await _used_count(db_session, promo.code) == 0
+    assert body["amount"] == 441 * 100  # kopecks
+    assert body["currency"] == "RUB"
+    assert body["external_id"] == str(order.id)
+    assert body["callback_url"] == "https://wenyro.com/api/v1/billing/webhook/cashera"
+    assert "Wenyro" in body["description"] and room.code in body["description"]
+    assert "payment_method" not in body
 
 
-async def test_cashera_webhook_fail_closed(client):
-    resp = await _post_webhook(
-        client, "cashera", {"provider_order_id": "x" * 32, "status": "paid"}
+async def test_cashera_create_payment_500_is_unavailable(
+    client, db_session, monkeypatch
+):
+    _patch_settings(monkeypatch, payment_provider="cashera", cashera_api_key="k")
+    _mock_cashera_transport(
+        monkeypatch, lambda request: httpx.Response(500, json={"error": "x"})
+    )
+    organizer = await _guest(client)
+    room = await _mk_room(client, organizer)
+    await _set_room_plan(db_session, room, "cupid_plus")
+    resp = await _create_order(client, organizer, room, "team_25")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["provider_state"] == "unavailable"
+    order = (
+        await db_session.execute(select(Order).where(Order.room_id == room.id))
+    ).scalar_one()
+    assert order.status == "pending"
+
+
+# ---------------------------------------------------------------------------
+# cashera webhook dialect (Stage 17): X-Api-Key + X-Secret headers
+
+
+def _cashera_headers(*, api_key="k", secret="s") -> dict:
+    headers = {"Content-Type": "application/json"}
+    if api_key is not None:
+        headers["X-Api-Key"] = api_key
+    if secret is not None:
+        headers["X-Secret"] = secret
+    return headers
+
+
+async def _post_cashera_webhook(client, payload: dict, **headers) -> object:
+    async with client() as ac:
+        return await ac.post(
+            "/api/v1/billing/webhook/cashera",
+            content=json.dumps(payload).encode("utf-8"),
+            headers=_cashera_headers(**headers),
+        )
+
+
+async def _mk_cashera_pending_order(db_session, room: Room, plan: str, amount: int):
+    order = Order(
+        room_id=room.id,
+        user_id=room.organizer_id,
+        plan_code=plan,
+        amount_rub=amount,
+        provider="cashera",
+        provider_order_id=str(uuid.uuid4()),
+        status="pending",
+    )
+    db_session.add(order)
+    await db_session.commit()
+    await db_session.refresh(order)
+    return order
+
+
+async def test_cashera_webhook_headers_required(client, db_session, monkeypatch):
+    _patch_settings(
+        monkeypatch, cashera_api_key="k", cashera_webhook_secret=SecretStr("s")
+    )
+    organizer = await _guest(client)
+    room = await _mk_room(client, organizer)
+    order = await _mk_cashera_pending_order(db_session, room, "team_25", 441)
+    payload = {
+        "event": "transaction.paid",
+        "status": "paid",
+        "external_id": order.provider_order_id,
+        "amount": 441 * 100,
+        "currency": "RUB",
+    }
+    # Correct headers -> processed.
+    resp = await _post_cashera_webhook(client, payload)
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"status": "paid"}
+    await db_session.refresh(order)
+    assert order.status == "paid"
+    db_room = await _room_by_code(db_session, room.code)
+    assert db_room.plan_code == "team_25"
+
+    # Wrong X-Secret -> 401 (cashera dialect), state unchanged.
+    await db_session.refresh(order)
+    order.status = "pending"
+    await db_session.commit()
+    resp = await _post_cashera_webhook(client, payload, secret="wrong")
+    assert resp.status_code == 401
+    # Wrong X-Api-Key -> 401.
+    resp = await _post_cashera_webhook(client, payload, api_key="wrong")
+    assert resp.status_code == 401
+    # Missing headers -> 401.
+    resp = await _post_cashera_webhook(client, payload, api_key=None, secret=None)
+    assert resp.status_code == 401
+    await db_session.refresh(order)
+    assert order.status == "pending"
+
+
+async def test_cashera_webhook_empty_config_fail_closed(client, monkeypatch):
+    _patch_settings(monkeypatch, cashera_api_key="", cashera_webhook_secret=SecretStr(""))
+    resp = await _post_cashera_webhook(
+        client,
+        {"status": "paid", "external_id": "x", "amount": 1, "currency": "RUB"},
+        api_key="k",
+        secret="s",
+    )
+    assert resp.status_code == 401
+
+
+async def test_cashera_webhook_test_and_unknown_events_ignored(
+    client, db_session, monkeypatch
+):
+    _patch_settings(
+        monkeypatch, cashera_api_key="k", cashera_webhook_secret=SecretStr("s")
+    )
+    # webhook.test: ignored WITHOUT any order lookup (no order exists at all).
+    resp = await _post_cashera_webhook(client, {"event": "webhook.test"})
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "ignored"}
+    # Unknown event type: ignored too.
+    resp = await _post_cashera_webhook(
+        client, {"event": "something.else", "external_id": "x"}
+    )
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "ignored"}
+
+
+async def test_cashera_webhook_amount_currency_validation(
+    client, db_session, monkeypatch
+):
+    _patch_settings(
+        monkeypatch, cashera_api_key="k", cashera_webhook_secret=SecretStr("s")
+    )
+    organizer = await _guest(client)
+    room = await _mk_room(client, organizer)
+    await _set_room_plan(db_session, room, "cupid_plus")
+    order = await _mk_cashera_pending_order(db_session, room, "team_25", 441)
+
+    def payload(amount=441 * 100, currency="RUB"):
+        return {
+            "event": "transaction.paid",
+            "status": "paid",
+            "external_id": order.provider_order_id,
+            "amount": amount,
+            "currency": currency,
+        }
+
+    # Wrong amount -> 400 webhook_mismatch, no state change.
+    resp = await _post_cashera_webhook(client, payload(amount=100))
+    assert resp.status_code == 400
+    assert resp.json() == {"detail": "webhook_mismatch"}
+    await db_session.refresh(order)
+    assert order.status == "pending"
+    # Wrong currency -> 400.
+    resp = await _post_cashera_webhook(client, payload(currency="KZT"))
+    assert resp.status_code == 400
+    await db_session.refresh(order)
+    assert order.status == "pending"
+    # Correct -> paid.
+    resp = await _post_cashera_webhook(client, payload())
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "paid"}
+    await db_session.refresh(order)
+    assert order.status == "paid"
+    # Duplicate paid -> already_paid.
+    resp = await _post_cashera_webhook(client, payload())
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "already_paid"}
+
+
+async def test_cashera_webhook_expired_then_paid_activates(
+    client, db_session, monkeypatch
+):
+    _patch_settings(
+        monkeypatch, cashera_api_key="k", cashera_webhook_secret=SecretStr("s")
+    )
+    organizer = await _guest(client)
+    room = await _mk_room(client, organizer)
+    await _set_room_plan(db_session, room, "cupid_plus")
+    order = await _mk_cashera_pending_order(db_session, room, "team_25", 441)
+
+    def payload(status: str):
+        return {
+            "event": f"transaction.{status}",
+            "status": status,
+            "external_id": order.provider_order_id,
+            "amount": 441 * 100,
+            "currency": "RUB",
+        }
+
+    resp = await _post_cashera_webhook(client, payload("expired"))
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "failed"}
+    await db_session.refresh(order)
+    assert order.status == "failed"
+    # A later paid delivery after an expiry is VALID and activates the tariff.
+    resp = await _post_cashera_webhook(client, payload("paid"))
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "paid"}
+    await db_session.refresh(order)
+    assert order.status == "paid"
+    db_room = await _room_by_code(db_session, room.code)
+    assert db_room.plan_code == "team_25"
+
+
+async def test_cashera_webhook_refund_flow(client, db_session, monkeypatch):
+    _patch_settings(
+        monkeypatch, cashera_api_key="k", cashera_webhook_secret=SecretStr("s")
+    )
+    organizer = await _guest(client)
+    room = await _mk_room(client, organizer)
+    await _set_room_plan(db_session, room, "cupid_plus")
+    order = await _mk_cashera_pending_order(db_session, room, "team_25", 441)
+
+    def payload(status: str):
+        return {
+            "event": f"transaction.{status}",
+            "status": status,
+            "external_id": order.provider_order_id,
+        }
+
+    resp = await _post_cashera_webhook(client, payload("refunded"))
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "refunded"}
+    await db_session.refresh(order)
+    assert order.status == "refunded"
+    # Refunded is terminal: a later paid cannot resurrect it.
+    resp = await _post_cashera_webhook(client, payload("paid"))
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "already_refunded"}
+    await db_session.refresh(order)
+    assert order.status == "refunded"
+
+
+# ---------------------------------------------------------------------------
+# promo-preview (Stage 17): soft-200 public preview, nothing consumed
+
+
+async def _post_promo_preview(client, token: str | None, body: dict):
+    async with client() as ac:
+        headers = _h(token) if token else {}
+        return await ac.post("/api/v1/billing/promo-preview", json=body, headers=headers)
+
+
+async def test_promo_preview_anonymous_full_price(client, db_session):
+    resp = await _post_promo_preview(client, None, {"plan_code": "team_25"})
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"valid": True, "amount_rub": 690}
+
+
+async def test_promo_preview_unknown_plan_422(client):
+    resp = await _post_promo_preview(client, None, {"plan_code": "not_a_plan"})
+    assert resp.status_code == 422
+    assert resp.json() == {"detail": "unknown_plan_code"}
+
+
+async def test_promo_preview_invalid_promo_is_soft_200(client, db_session):
+    for body in (
+        {"plan_code": "team_25", "promo_code": "NOSUCH"},
+        {"plan_code": "free"},
+    ):
+        resp = await _post_promo_preview(client, None, body)
+        assert resp.status_code == 200, resp.text
+    organizer = await _guest(client)
+    await _mk_room(client, organizer)
+    expired = await _mk_promo(
+        db_session, discount_percent=50, expires_at=datetime.now(UTC) - timedelta(hours=1)
+    )
+    resp = await _post_promo_preview(
+        client, None, {"plan_code": "team_25", "promo_code": expired.code}
+    )
+    assert resp.status_code == 200
+    assert resp.json() == {"valid": False, "reason": "promo_invalid"}
+    maxed = await _mk_promo(db_session, discount_percent=50, max_uses=1, used_count=1)
+    resp = await _post_promo_preview(
+        client, None, {"plan_code": "team_25", "promo_code": maxed.code}
+    )
+    assert resp.json() == {"valid": False, "reason": "promo_invalid"}
+    # Nothing was consumed by previewing.
+    assert await _used_count(db_session, maxed.code) == 1
+
+
+async def test_promo_preview_organizer_room_topup(client, db_session):
+    organizer = await _guest(client)
+    room = await _mk_room(client, organizer)
+    await _set_room_plan(db_session, room, "cupid_plus")
+    # Free-plan room: target 690 from a free room = full 690? No — the room is
+    # on cupid_plus (249): top-up = 690 - 249 = 441.
+    resp = await _post_promo_preview(
+        client, organizer, {"plan_code": "team_25", "room_code": room.code}
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"valid": True, "amount_rub": 441}
+    # With a 50% promo on the top-up.
+    promo = await _mk_promo(db_session, discount_percent=50)
+    resp = await _post_promo_preview(
+        client,
+        organizer,
+        {"plan_code": "team_25", "room_code": room.code, "promo_code": promo.code},
+    )
+    assert resp.json() == {"valid": True, "amount_rub": 221}
+
+
+async def test_promo_preview_grant_plan(client, db_session):
+    organizer = await _guest(client)
+    await _mk_room(client, organizer)
+    promo = await _mk_promo(db_session, discount_percent=30, grant_plan="office_60")
+    resp = await _post_promo_preview(
+        client, organizer, {"plan_code": "team_25", "promo_code": promo.code}
+    )
+    assert resp.json() == {"valid": True, "amount_rub": 1043}  # ceil(1490*0.7)
+    # 100% discount -> 0.
+    full = await _mk_promo(db_session, discount_percent=100)
+    resp = await _post_promo_preview(
+        client, None, {"plan_code": "cupid_plus", "promo_code": full.code}
+    )
+    assert resp.json() == {"valid": True, "amount_rub": 0}
+
+
+async def test_promo_preview_room_acl(client, db_session):
+    organizer = await _guest(client)
+    room = await _mk_room(client, organizer)
+    other = await _guest(client)
+    # Anonymous with a room_code -> 401 (fixed contract).
+    resp = await _post_promo_preview(
+        client, None, {"plan_code": "team_25", "room_code": room.code}
+    )
+    assert resp.status_code == 401
+    # Unknown room -> 404.
+    resp = await _post_promo_preview(
+        client, organizer, {"plan_code": "team_25", "room_code": "XXXXXXXX"}
+    )
+    assert resp.status_code == 404
+    assert resp.json() == {"detail": "room_not_found"}
+    # Non-organizer -> 403.
+    resp = await _post_promo_preview(
+        client, other, {"plan_code": "team_25", "room_code": room.code}
     )
     assert resp.status_code == 403
+    assert resp.json() == {"detail": "not_organizer"}
+
+
+# ---------------------------------------------------------------------------
+# cashera skeleton
 
 
 async def test_mock_payment_url_uses_app_public_url(client, db_session, monkeypatch):

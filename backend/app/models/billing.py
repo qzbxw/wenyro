@@ -7,6 +7,7 @@ required instead.
 
 import uuid
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 from sqlalchemy import (
     CheckConstraint,
@@ -16,9 +17,12 @@ from sqlalchemy import (
     Integer,
     String,
 )
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin, plan_code_check
+
+if TYPE_CHECKING:
+    from app.models.room import Room
 
 order_status = Enum("pending", "paid", "failed", "refunded", name="order_status")
 
@@ -32,6 +36,10 @@ class Order(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     room_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("rooms.id", ondelete="RESTRICT"), index=True
     )
+    # Read-only convenience for payment providers (description strings);
+    # selectin-loaded so query-fetched orders always have it without extra
+    # lazy IO (create_order assigns it in-memory for freshly built orders).
+    room: Mapped["Room"] = relationship("Room", foreign_keys=[room_id], lazy="selectin")
     user_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("users.id", ondelete="RESTRICT"), index=True
     )

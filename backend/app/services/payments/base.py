@@ -12,6 +12,7 @@ fail-closed: an empty/unset secret means no signature ever verifies.
 
 import hmac
 from abc import ABC, abstractmethod
+from typing import Mapping
 
 from app.core.config import Settings
 
@@ -38,6 +39,11 @@ class PaymentProvider(ABC):
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
 
+    #: HTTP status the webhook endpoint returns when header verification
+    #: fails. Providers whose authentication failure must not look like the
+    #: generic 403 signature failure override this (cashera -> 401).
+    auth_error_status: int = 403
+
     @abstractmethod
     async def create_payment(self, order) -> str:
         """Return the payment_url for a pending Order."""
@@ -45,6 +51,18 @@ class PaymentProvider(ABC):
     @abstractmethod
     def verify_webhook_signature(self, raw_body: bytes, signature: str) -> bool:
         """True only when `signature` authenticates the RAW body. Fail-closed."""
+
+    def verify_webhook_headers(
+        self, headers: Mapping[str, str], raw_body: bytes
+    ) -> bool:
+        """Verify a webhook delivery from its headers (Stage 17).
+
+        Default (mock and any HMAC-over-body provider): delegate to
+        `verify_webhook_signature` with the X-Signature header — identical
+        behavior to the pre-Stage-17 endpoint. Header-dialect providers
+        (cashera: X-Api-Key + X-Secret) override this. Fail-closed.
+        """
+        return self.verify_webhook_signature(raw_body, headers.get("x-signature", ""))
 
     @abstractmethod
     def parse_webhook(self, raw_body: bytes) -> dict:

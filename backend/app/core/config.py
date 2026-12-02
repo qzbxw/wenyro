@@ -110,6 +110,24 @@ class Settings(BaseSettings):
             "Empty -> webhook signatures never verify (fail-closed)."
         ),
     )
+    cashera_api_key: str = Field(
+        default="",
+        description=(
+            "Cashera integration key sent as the X-Api-Key header. Not a "
+            "secret (it travels in every create-payment request header), "
+            "but it is stored in env only. Empty -> the Cashera provider is "
+            "'not configured' (create-order keeps a pending order without "
+            "a payment form)."
+        ),
+    )
+    cashera_webhook_secret: SecretStr = Field(
+        default=SecretStr(""),
+        description=(
+            "Cashera webhook X-Secret header value (constant-time compared "
+            "against the incoming header). Empty -> cashera webhooks never "
+            "verify (fail-closed)."
+        ),
+    )
 
     @field_validator("environment")
     @classmethod

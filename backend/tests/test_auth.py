@@ -320,3 +320,126 @@ async def test_link_token_roundtrip(client, fake_redis) -> None:
     user_id = await consume_link_token(fake_redis, body["link_token"])
     assert isinstance(user_id, uuid.UUID)
     assert await consume_link_token(fake_redis, body["link_token"]) is None
+
+
+# --- Stage 17: recovery-link / recovery/redeem -------------------------------
+
+
+async def _mk_recovery_room(client):
+    """Organizer + one participant; returns (room_code, organizer_token,
+    participant_token, outsider_token)."""
+    from sqlalchemy import select
+
+    from app.models.room import Room
+
+    async def guest(name):
+        async with client() as ac:
+            resp = await ac.post(
+                "/api/v1/auth/web-guest", json={"display_name": name}
+            )
+        return resp.json()["token"]
+
+    async def make(token, title):
+        async with client() as ac:
+            resp = await ac.post(
+                "/api/v1/rooms",
+                json={"title": title, "draw_mode": "honest"},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        assert resp.status_code == 201, resp.text
+        return resp.json()["code"]
+
+    async def join(token, code):
+        async with client() as ac:
+            resp = await ac.post(
+                f"/api/v1/rooms/{code}/join",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        assert resp.status_code == 201, resp.text
+
+    organizer = await guest(f"Org {uuid.uuid4()}")
+    participant = await guest(f"Part {uuid.uuid4()}")
+    outsider = await guest(f"Out {uuid.uuid4()}")
+    code = await make(organizer, "Recovery room")
+    await join(participant, code)
+    from app.core.database import async_session_factory
+
+    async with async_session_factory() as db:
+        room = (await db.execute(select(Room).where(Room.code == code))).scalar_one()
+    return room, organizer, participant, outsider
+
+
+async def test_recovery_link_requires_participant(client, fake_redis) -> None:
+    room, organizer, participant, outsider = await _mk_recovery_room(client)
+    async with client() as ac:
+        # Anonymous -> 401.
+        resp = await ac.post("/api/v1/auth/recovery-link", json={"room_code": room.code})
+        assert resp.status_code == 401
+        # Non-participant -> 403.
+        resp = await ac.post(
+            "/api/v1/auth/recovery-link",
+            json={"room_code": room.code},
+            headers={"Authorization": f"Bearer {outsider}"},
+        )
+        assert resp.status_code == 403
+        # Unknown room -> 404.
+        resp = await ac.post(
+            "/api/v1/auth/recovery-link",
+            json={"room_code": "XXXXXXXX"},
+            headers={"Authorization": f"Bearer {organizer}"},
+        )
+        assert resp.status_code == 404
+        assert resp.json() == {"detail": "room_not_found"}
+        # Organizer -> 200 with a URL containing rk and the room code.
+        resp = await ac.post(
+            "/api/v1/auth/recovery-link",
+            json={"room_code": room.code},
+            headers={"Authorization": f"Bearer {organizer}"},
+        )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["expires_in"] == 90 * 86400
+    assert f"/r/{room.code}?rk=" in body["url"]
+    assert body["url"].startswith("https://wenyro.com/")
+    # Participant qualifies too.
+    async with client() as ac:
+        resp = await ac.post(
+            "/api/v1/auth/recovery-link",
+            json={"room_code": room.code},
+            headers={"Authorization": f"Bearer {participant}"},
+        )
+    assert resp.status_code == 200
+
+
+async def test_recovery_redeem_happy_path_and_single_use(client, fake_redis) -> None:
+    room, organizer, _participant, _outsider = await _mk_recovery_room(client)
+    async with client() as ac:
+        resp = await ac.post(
+            "/api/v1/auth/recovery-link",
+            json={"room_code": room.code},
+            headers={"Authorization": f"Bearer {organizer}"},
+        )
+    rk = resp.json()["url"].split("rk=")[1]
+    # Redeem on a FRESH client (no cookie, no header): session is restored.
+    async with client() as ac:
+        resp = await ac.get(f"/api/v1/auth/recovery/redeem?rk={rk}")
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["token"]
+        assert "wenyro_token=" in resp.headers["set-cookie"]
+        me = await ac.get("/api/v1/auth/me")
+        assert me.status_code == 200
+        assert me.json()["display_name"].startswith("Org ")
+    # The token is one-shot: a second redeem -> 404.
+    async with client() as ac:
+        resp = await ac.get(f"/api/v1/auth/recovery/redeem?rk={rk}")
+        assert resp.status_code == 404
+        assert resp.json() == {"detail": "invalid_recovery_token"}
+
+
+async def test_recovery_redeem_invalid_token_404(client, fake_redis) -> None:
+    async with client() as ac:
+        resp = await ac.get("/api/v1/auth/recovery/redeem?rk=no-such-token")
+        assert resp.status_code == 404
+        assert resp.json() == {"detail": "invalid_recovery_token"}
+        resp = await ac.get("/api/v1/auth/recovery/redeem")
+        assert resp.status_code in (404, 422)  # missing rk -> FastAPI validation

@@ -1,5 +1,14 @@
-"""Auth endpoints: Telegram Mini App initData, web-guest login, link tokens, /me."""
+"""Auth endpoints: Telegram Mini App initData, web-guest login, link tokens,
+guest-session recovery links, /me (Stage 17).
 
+Recovery links (Stage 17): a room participant can mint a one-shot, 90-day
+Redis token that restores their HttpOnly session on any device via
+GET /auth/recovery/redeem?rk=... — the guard against a lost guest session
+(the JWT cookie dies with the browser storage, the room stays).
+"""
+
+import secrets
+import uuid
 from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
@@ -20,9 +29,15 @@ from app.core.security import (
     get_current_user,
     validate_init_data,
 )
+from app.models.room import Participant, Room
 from app.models.user import User
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+# 90 days: a guest session that outlives the device (browser storage is
+# volatile; the room must stay reachable). One-shot tokens live in Redis.
+RECOVERY_LINK_TTL_SECONDS = 90 * 86400  # 7 776 000
+_RECOVERY_KEY_PREFIX = "recovery:"
 
 
 class TelegramAuthRequest(BaseModel):
@@ -152,6 +167,73 @@ async def post_link_token(
 ) -> dict:
     token = await create_link_token(redis_client, user.id)
     return {"link_token": token, "expires_in": LINK_TOKEN_TTL_SECONDS}
+
+
+class RecoveryLinkRequest(BaseModel):
+    room_code: str = Field(min_length=1, max_length=12)
+
+
+@router.post("/recovery-link")
+async def post_recovery_link(
+    body: RecoveryLinkRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+    redis_client: Redis = Depends(get_redis),
+) -> dict:
+    """Mint a one-shot recovery URL for a room the caller participates in
+    (organizer OR participant — 403 not_participant otherwise, 404 for an
+    unknown room). The token itself is the only secret: a random urlsafe
+    string in Redis with a 90-day TTL, consumed atomically on redeem."""
+    room = (
+        await db.execute(select(Room).where(Room.code == body.room_code))
+    ).scalar_one_or_none()
+    if room is None:
+        raise HTTPException(status_code=404, detail="room_not_found")
+    is_participant = room.organizer_id == user.id or (
+        await db.execute(
+            select(Participant.id).where(
+                Participant.room_id == room.id, Participant.user_id == user.id
+            )
+        )
+    ).scalar_one_or_none() is not None
+    if not is_participant:
+        raise HTTPException(status_code=403, detail="not_participant")
+    token = secrets.token_urlsafe(32)
+    await redis_client.set(
+        f"{_RECOVERY_KEY_PREFIX}{token}", str(user.id), ex=RECOVERY_LINK_TTL_SECONDS
+    )
+    settings = get_settings()
+    return {
+        "url": f"{settings.app_public_url}/r/{room.code}?rk={token}",
+        "expires_in": RECOVERY_LINK_TTL_SECONDS,
+    }
+
+
+@router.get("/recovery/redeem")
+async def redeem_recovery(
+    rk: str,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    redis_client: Redis = Depends(get_redis),
+) -> dict:
+    """Consume a recovery token (NO auth — that is the point) and re-establish
+    the HttpOnly session. Unknown/expired/already-used -> 404
+    invalid_recovery_token; GETDEL makes double-redeem impossible."""
+    key = f"{_RECOVERY_KEY_PREFIX}{rk}" if rk else ""
+    value = await redis_client.getdel(key) if key else None
+    if not value:
+        raise HTTPException(status_code=404, detail="invalid_recovery_token")
+    try:
+        user_id = uuid.UUID(value)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="invalid_recovery_token") from None
+    user = await db.get(User, user_id)
+    if user is None:
+        # The user row is gone but the token survived — treat as invalid.
+        raise HTTPException(status_code=404, detail="invalid_recovery_token")
+    token = create_jwt(user.id)
+    _set_auth_cookie(response, token)
+    return {"token": token}
 
 
 @router.get("/me")
