@@ -180,6 +180,54 @@
 		untrack(() => void loadRoom());
 	});
 
+	// --- recovery link (?rk=...) — Stage 17 -----------------------------------------
+	// One-shot per page life: redeem, then scrub the parameter from the URL so
+	// a refresh/share can never replay it. Errors are silent by design.
+
+	let rkHandled = false;
+	let recoveryNote = $state<string | null>(null);
+	let recoveryUrl = $state<string | null>(null);
+	let recoveryBusy = $state(false);
+
+	$effect(() => {
+		if (rkHandled) return;
+		const rk = page.url.searchParams.get('rk');
+		rkHandled = true;
+		if (!rk) return;
+		history.replaceState(history.state, '', page.url.pathname);
+		untrack(() => {
+			void (async () => {
+				try {
+					const { token } = await api.auth.redeemRecovery(rk);
+					await auth.restore(token);
+				} catch {
+					// invalid/expired token: silently continue as-is
+				}
+			})();
+		});
+	});
+
+	async function copyRecoveryLink(): Promise<void> {
+		if (recoveryBusy) return;
+		recoveryBusy = true;
+		recoveryNote = null;
+		try {
+			const { url } = await api.auth.recoveryLink(code);
+			recoveryUrl = url;
+			try {
+				await navigator.clipboard.writeText(url);
+				recoveryNote = 'Ссылка скопирована — она откроет эту комнату и вернёт твою сессию на любом устройстве';
+			} catch {
+				// Clipboard blocked: keep the URL on screen for a manual copy.
+				recoveryNote = 'Не удалось скопировать автоматически — выделите и скопируйте ссылку вручную';
+			}
+		} catch {
+			recoveryNote = 'Не удалось создать ссылку — сервис недоступен, попробуйте ещё раз.';
+		} finally {
+			recoveryBusy = false;
+		}
+	}
+
 	$effect(() => {
 		return () => {
 			if (revealTimer !== null) clearTimeout(revealTimer);
@@ -715,6 +763,20 @@
 					<Share2 size={16} aria-hidden="true" />
 					Поделиться ссылкой
 				</button>
+				{#if room.status === 'lobby' && auth.kind === 'guest'}
+					<!-- Stage 17: web guests lose their session with browser storage —
+					     this one-shot link restores it on any device. Telegram users
+					     have their account; anonymous visitors have no session to save. -->
+					<button
+						type="button"
+						onclick={() => void copyRecoveryLink()}
+						disabled={recoveryBusy}
+						class="inline-flex items-center gap-2 rounded-btn border border-gold bg-gold/15 px-4 py-2 text-sm font-bold text-primary transition-colors duration-200 hover:border-gold disabled:opacity-60"
+					>
+						<Copy size={16} aria-hidden="true" />
+						{recoveryBusy ? 'Готовим ссылку…' : 'Скопировать личную ссылку-ключ'}
+					</button>
+				{/if}
 				{#if organizer === true || (organizer === null && myRooms.isOrganizer(code))}
 					<button
 						type="button"
@@ -725,6 +787,14 @@
 					</button>
 				{/if}
 			</div>
+			{#if recoveryNote !== null}
+				<p class="mt-3 text-xs leading-5 text-secondary" role="status">
+					{recoveryNote}
+					{#if recoveryUrl !== null && recoveryNote?.includes('вручную')}
+						<code class="mono mt-1 block break-all text-[11px] text-primary select-all">{recoveryUrl}</code>
+					{/if}
+				</p>
+			{/if}
 		</section>
 
 		<!-- Reveal (drawn): the CSS-3D box ceremony → GiftCard. -->

@@ -31,9 +31,22 @@
 <div class="flex min-h-dvh flex-col">
 	<header class="border-b border-subtle bg-surface">
 		<div class="mx-auto flex h-14 w-full max-w-[480px] items-center justify-between gap-2 px-4 md:max-w-[1040px]">
-			<a href="/" class="text-sm font-extrabold tracking-[0.28em] text-primary">
-				WENYRO
-			</a>
+			<div class="flex items-center gap-2.5">
+				<a href="/" class="flex items-center gap-2" aria-label="Wenyro — на главную">
+					<img
+						src="/mascot/wenyro-fox-64.png"
+						class="h-8 w-8 rounded-lg ring-1 ring-white/15"
+						alt="Лисёнок Wenyro"
+					/>
+					<span class="text-sm font-extrabold tracking-[0.28em] text-primary">WENYRO</span>
+				</a>
+				<a
+					href="/pricing"
+					class="text-xs font-bold text-secondary transition-colors duration-200 hover:text-primary"
+				>
+					Тарифы
+				</a>
+			</div>
 			<div class="flex items-center gap-2">
 				<a
 					href="/me"

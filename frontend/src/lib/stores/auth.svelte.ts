@@ -66,6 +66,24 @@ class AuthStore {
 	}
 
 	/**
+	 * Stage 17: rehydrate the session after a recovery-link redeem — the
+	 * backend already set the HttpOnly cookie; the in-memory Bearer token
+	 * and the user card are filled from the body token + /auth/me.
+	 */
+	async restore(token: string): Promise<void> {
+		setApiToken(token);
+		this.kind = 'guest';
+		try {
+			this.user = await api.auth.me();
+			this.phase = 'ready';
+			this.error = null;
+		} catch (err) {
+			this.error = err instanceof Error ? err.message : 'auth_failed';
+			this.phase = 'error';
+		}
+	}
+
+	/**
 	 * Clears the in-memory token only. The HttpOnly cookie is the backend's
 	 * concern (rotation/logout endpoint is out of Stage 12 scope).
 	 */

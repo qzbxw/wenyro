@@ -469,18 +469,24 @@
 		Повторить
 	</button>
 {:else if wishlist.length === 0}
-	<p class="mt-4 rounded-input border border-dashed border-subtle bg-elevated px-4 py-6 text-center text-sm leading-6 text-secondary">
-		{#if isRoomMode}
-			{#if filled}
-				Ваши пожелания уже сохранены — Тайный Санта их видит. Добавьте ещё, если что-то забылось.
+	<div class="mt-4 flex items-center gap-3 rounded-input border border-dashed border-subtle bg-elevated px-4 py-4">
+		<img
+			src="/mascot/wenyro-fox-64.png"
+			alt=""
+			class="h-10 w-10 shrink-0 rounded-pill ring-1 ring-subtle"
+		/>
+		<p class="text-sm leading-5 text-secondary">
+			{#if isRoomMode}
+				{#if filled}
+					Ваши пожелания уже сохранены — Тайный Санта их видит. Добавьте ещё, если что-то забылось.
+				{:else}
+					Шепни, что хочешь — Санта не умеет читать мысли. Добавьте первое — по ссылке или вручную.
+				{/if}
 			{:else}
-				Пожелания этой комнаты видит только ваш Тайный Санта.
-				Добавьте первое — по ссылке или вручную.
+				Вишлист пуст. Добавьте первое желание — вручную или по ссылке на товар.
 			{/if}
-		{:else}
-			Вишлист пуст. Добавьте первое желание — вручную или по ссылке на товар.
-		{/if}
-	</p>
+		</p>
+	</div>
 {:else}
 	<ul class="mt-4 flex flex-col gap-3">
 		{#each wishlist as item (item.item_id)}

@@ -4,7 +4,7 @@
 	 * the three legal links and the support contact (Stage 13 owner
 	 * directive). Full legal texts live under /legal/*.
 	 */
-	import { FileText, Mail, ShieldCheck, Wallet } from 'lucide-svelte';
+	import { FileText, Mail, Receipt, ShieldCheck, Wallet } from 'lucide-svelte';
 
 	interface LegalLink {
 		href: string;
@@ -13,6 +13,7 @@
 	}
 
 	const legalLinks: LegalLink[] = [
+		{ href: '/pricing', label: 'Тарифы', icon: Receipt },
 		{ href: '/legal/terms', label: 'Условия', icon: FileText },
 		{ href: '/legal/privacy', label: 'Конфиденциальность', icon: ShieldCheck },
 		{ href: '/legal/refund', label: 'Возврат', icon: Wallet }

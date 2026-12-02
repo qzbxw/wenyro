@@ -643,12 +643,39 @@ export interface CreateOrderRequest {
 
 /**
  * POST /billing/create-order. A 100% promo pays instantly: payment_url is
- * null and status is "paid" without any provider round-trip.
+ * null and status is "paid" without any provider round-trip. Stage 17: when
+ * the provider cannot produce the payment form (cashera without a key or
+ * unreachable), the pending order still EXISTS — the response carries
+ * `provider_state: "not_configured" | "unavailable"` and order details for
+ * the checkout status screen (the form appears after key activation).
  */
 export interface CreateOrderResponse {
 	order_id: string;
 	payment_url: string | null;
 	status: 'pending' | 'paid';
+	/** Present (with payment_url === null) only when no payment form exists yet. */
+	provider_state?: 'not_configured' | 'unavailable';
+	amount_rub?: number;
+	plan_code?: PlanCode;
+	room_code?: string;
+	email?: string;
+}
+
+/** POST /billing/promo-preview — soft-200 preview, nothing is consumed. */
+export interface PromoPreviewResponse {
+	valid: boolean;
+	/** Set only when valid is false (Stage 17: always "promo_invalid"). */
+	reason?: 'promo_invalid';
+	amount_rub?: number;
+}
+
+/** GET /rooms/mine — rooms the caller organizes, newest first. */
+export interface MyRoom {
+	code: string;
+	title: string;
+	plan_code: PlanCode;
+	max_participants: number;
+	created_at: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -682,6 +709,21 @@ export const api = {
 		/** POST /auth/link-token — short-lived bridge for web users (900s). */
 		linkToken(): Promise<LinkTokenResponse> {
 			return request('/auth/link-token', { method: 'POST' });
+		},
+		/**
+		 * POST /auth/recovery-link — one-shot 90-day URL that restores this
+		 * session on any device. 403 not_participant / 404 room_not_found.
+		 */
+		recoveryLink(roomCode: string): Promise<{ url: string; expires_in: number }> {
+			return request('/auth/recovery-link', { method: 'POST', json: { room_code: roomCode } });
+		},
+		/**
+		 * GET /auth/recovery/redeem?rk=... — consumes the token and re-establishes
+		 * the HttpOnly session (the Bearer flow gets the body token). 404
+		 * invalid_recovery_token for unknown/expired/already-used tokens.
+		 */
+		redeemRecovery(rk: string): Promise<TokenResponse> {
+			return request(`/auth/recovery/redeem?rk=${encodeURIComponent(rk)}`);
 		},
 		me(): Promise<User> {
 			return request('/auth/me');
@@ -745,6 +787,10 @@ export const api = {
 		/** GET /rooms/{code}/director-matrix — 403 honest_mode / matrix_is_director_only. */
 		directorMatrix(code: string): Promise<DirectorMatrix> {
 			return request(roomPath(code, '/director-matrix'));
+		},
+		/** GET /rooms/mine — rooms the caller ORGANIZES, newest first (401 anon). */
+		mine(): Promise<{ rooms: MyRoom[] }> {
+			return request('/rooms/mine');
 		}
 	},
 
@@ -826,11 +872,35 @@ export const api = {
 		/**
 		 * POST /billing/create-order — organizer only (403 not_organizer);
 		 * 409 pending_order_exists / already_have_plan; 422 unknown_plan_code /
-		 * free_plan / promo_invalid / downgrade_not_supported; 503
-		 * provider_not_configured.
+		 * free_plan / promo_invalid / downgrade_not_supported. Stage 17: a
+		 * not-configured/unavailable provider is NO LONGER a 503 — the pending
+		 * order is kept and `provider_state` tells the client which screen to
+		 * show.
 		 */
 		createOrder(body: CreateOrderRequest): Promise<CreateOrderResponse> {
 			return request('/billing/create-order', { method: 'POST', json: body });
+		},
+		/**
+		 * POST /billing/promo-preview — public (anonymous allowed; a room_code
+		 * requires the organizer: anonymous 401, foreign 403, unknown 404).
+		 * Invalid promo is a SOFT 200 {"valid": false, "reason"}.
+		 */
+		promoPreview(body: {
+			plan_code: PlanCode;
+			promo_code?: string;
+			room_code?: string;
+		}): Promise<PromoPreviewResponse> {
+			return request('/billing/promo-preview', { method: 'POST', json: body });
+		},
+		/**
+		 * POST /billing/orders/{id}/cancel — release the caller's own pending
+		 * order (the checkout 409 «Отменить и продолжить» path). 403
+		 * not_order_owner, 404 order_not_found, 409 order_not_pending.
+		 */
+		cancelOrder(orderId: string): Promise<{ status: 'cancelled' }> {
+			return request(`/billing/orders/${encodeURIComponent(orderId)}/cancel`, {
+				method: 'POST'
+			});
 		}
 	}
 };

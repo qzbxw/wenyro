@@ -1,34 +1,27 @@
 <script lang="ts">
 	/**
-	 * UpgradeModal — room tariff comparison + checkout (owner directives).
+	 * UpgradeModal — room tariff comparison (owner directives).
 	 *
-	 * Backend contract (billing.py create-order, verified Stage 14):
-	 * - organizer-only: non-organizers (e.g. a joiner hitting the 402
-	 *   capacity paywall) get 403 not_organizer — the honest message tells
-	 *   them only the organizer can pay.
-	 * - UPGRADE-ONLY charge math: the charge is
-	 *   target_price - current_price (promo percent on that difference),
-	 *   so the modal shows «к оплате» = the difference, not the sticker
-	 *   price, when the room is already on a paid plan.
-	 * - 100% promo → status "paid", payment_url null (the room plan is
-	 *   applied immediately → the page refetches); otherwise status
-	 *   "pending" + payment_url (opened via Telegram openLink / window.open)
-	 *   and «Я оплатил» re-reads the room.
-	 * - Errors: 409 pending_order_exists / already_have_plan, 422
-	 *   promo_invalid / free_plan / downgrade_not_supported /
-	 *   unknown_plan_code, 503 provider_not_configured.
+	 * Stage 17 CHANGE: the modal no longer calls create-order itself. Every
+	 * payment button routes to the PUBLIC checkout page —
+	 * `/checkout?plan=<code>&room=<code>` (router.goto on the open web;
+	 * inside the Telegram Mini App the URL opens in the external browser
+	 * via Telegram.WebApp.openLink, using the telegram.ts helper). The
+	 * checkout owns the session step, the promo field and the
+	 * not-configured/unavailable order-status screen; the promo input that
+	 * used to live here is gone (no dead code left behind).
 	 *
-	 * Prices come from lib/plans.ts — the documented mirror of the
-	 * backend's PLAN_LIMITS (backend has no plan-listing endpoint).
-	 * Currency toggle RUB ₽ / BYN Br / KZT ₸ is DISPLAY ONLY
-	 * («Ориентировочный пересчёт. Списание в ₽»).
+	 * Charge math note: create-order is upgrade-only — for a room already on
+	 * a paid plan the checkout shows the difference (promo-preview applies
+	 * the same target - current math as this modal did).
 	 */
 
-	import { api, ApiError, type PlanCode } from '$lib/api';
+	import { goto } from '$app/navigation';
+	import type { PlanCode } from '$lib/api';
 	import { focusFirstIn, handleTabTrap } from '$lib/focus';
 	import { formatPlanPrice, PLANS, type DisplayCurrency } from '$lib/plans';
-	import { openExternalLink, hapticNotification, hapticSelect } from '$lib/telegram';
-	import { BadgeCheck, Check, LoaderCircle, X } from 'lucide-svelte';
+	import { openExternalLink, hapticSelect } from '$lib/telegram';
+	import { Check, X } from 'lucide-svelte';
 
 	type Props = {
 		roomCode: string;
@@ -38,8 +31,8 @@
 		/** Which gate opened the modal (e.g. «лимит участников», «сводные пары»). */
 		feature?: string | null;
 		onClose: () => void;
-		/** The room's plan may have changed (paid grant or «Я оплатил») — refetch. */
-		onRoomPaid: () => void;
+		/** Unused since Stage 17 (checkout owns the flow); kept for callers. */
+		onRoomPaid?: () => void;
 	};
 
 	let { roomCode, currentPlan, highlightPlan = null, feature = null, onClose, onRoomPaid }: Props =
@@ -52,10 +45,6 @@
 	];
 
 	let currency = $state<DisplayCurrency>('RUB');
-	let promo = $state('');
-	let purchasing = $state<PlanCode | null>(null);
-	let orderNote = $state<string | null>(null);
-	let orderError = $state<string | null>(null);
 	let dialogEl = $state<HTMLElement | null>(null);
 
 	const currentPrice = $derived(PLANS.find((plan) => plan.code === currentPlan)?.priceRub ?? 0);
@@ -78,70 +67,14 @@
 		hapticSelect();
 	}
 
-	function orderErrorMessage(err: unknown): string {
-		if (err instanceof ApiError) {
-			switch (err.detail) {
-				case 'not_organizer':
-					return 'Оплатить тариф комнаты может только её организатор. Попросите организатора расширить лимит.';
-				case 'pending_order_exists':
-					return 'У вас уже есть неоплаченный заказ по этой комнате — завершите его первым.';
-				case 'already_have_plan':
-					return 'Этот тариф уже активен для комнаты.';
-				case 'promo_invalid':
-					return 'Промокод не принят — проверьте написание или срок действия.';
-				case 'free_plan':
-					return 'Бесплатный тариф не нужно оплачивать.';
-				case 'downgrade_not_supported':
-					return 'Понизить тариф нельзя — выберите тариф выше текущего.';
-				case 'unknown_plan_code':
-					return 'Неизвестный тариф — обновите страницу и попробуйте ещё раз.';
-				case 'provider_not_configured':
-					return 'Платёжный провайдер ещё не подключён на этом сервере — попробуйте позже.';
-				case 'room_not_found':
-					return 'Комната не найдена.';
-			}
+	/** Route to the public checkout; Telegram Mini App → the external browser. */
+	async function checkout(planCode: PlanCode): Promise<void> {
+		const path = `/checkout?plan=${planCode}&room=${roomCode}`;
+		if (window.Telegram?.WebApp) {
+			await openExternalLink(`https://wenyro.com${path}`);
+			return;
 		}
-		return 'Сервис недоступен — проверьте соединение и попробуйте ещё раз.';
-	}
-
-	async function buyPlan(planCode: PlanCode): Promise<void> {
-		if (purchasing !== null) return;
-		purchasing = planCode;
-		orderError = null;
-		orderNote = null;
-		try {
-			const order = await api.billing.createOrder({
-				room_code: roomCode,
-				plan_code: planCode,
-				promo_code: promo.trim() === '' ? undefined : promo.trim()
-			});
-			if (order.status === 'paid') {
-				// 100% promo grant: the plan is applied in the same transaction.
-				hapticNotification('success');
-				onRoomPaid();
-				onClose();
-				return;
-			}
-			if (order.payment_url === null) {
-				orderError = 'Заказ создан без ссылки на оплату — попробуйте ещё раз.';
-				return;
-			}
-			const opened = await openExternalLink(order.payment_url);
-			orderNote = opened
-				? 'Страница оплаты открыта. Завершите платёж и нажмите «Я оплатил».'
-				: 'Не удалось открыть страницу оплаты — проверьте блокировщик всплывающих окон.';
-			hapticSelect();
-		} catch (err) {
-			orderError = orderErrorMessage(err);
-			hapticNotification('error');
-		} finally {
-			purchasing = null;
-		}
-	}
-
-	function confirmPaid(): void {
-		hapticSelect();
-		onRoomPaid();
+		await goto(path);
 	}
 </script>
 
@@ -247,31 +180,23 @@
 									Ниже текущего тарифа
 								</button>
 							{:else}
-								<div class="flex flex-col gap-2">
-									<button
-										type="button"
-										onclick={() => void buyPlan(plan.code)}
-										disabled={purchasing !== null}
-										class="inline-flex items-center justify-center gap-2 rounded-btn bg-accent px-4 py-2 text-sm font-bold text-on-accent disabled:opacity-50"
-									>
-										{#if purchasing === plan.code}
-											<LoaderCircle size={16} class="animate-spin" aria-hidden="true" />
-											Создаём заказ…
-										{:else}
-											{#if upgradeCharge < plan.priceRub}
-												Доплата {formatPlanPrice(upgradeCharge, currency)}
-											{:else}
-												Оплатить {formatPlanPrice(plan.priceRub, currency)}
-											{/if}
-										{/if}
-									</button>
+								<button
+									type="button"
+									onclick={() => void checkout(plan.code)}
+									class="inline-flex items-center justify-center gap-2 rounded-btn bg-accent px-4 py-2 text-sm font-bold text-on-accent"
+								>
 									{#if upgradeCharge < plan.priceRub}
-										<p class="text-[11px] text-secondary">
-											Полный тариф — {formatPlanPrice(plan.priceRub, currency)}; комната уже оплачена
-											до {formatPlanPrice(currentPrice, currency)}, платите разницу.
-										</p>
+										Доплата {formatPlanPrice(upgradeCharge, currency)}
+									{:else}
+										Оплатить {formatPlanPrice(plan.priceRub, currency)}
 									{/if}
-								</div>
+								</button>
+								{#if upgradeCharge < plan.priceRub}
+									<p class="text-[11px] text-secondary">
+										Полный тариф — {formatPlanPrice(plan.priceRub, currency)}; комната уже оплачена
+										до {formatPlanPrice(currentPrice, currency)}, платите разницу.
+									</p>
+								{/if}
 							{/if}
 						{:else if isFree && !isCurrent}
 							<p class="text-[11px] text-secondary">Базовый тариф — доступен только при создании комнаты.</p>
@@ -280,43 +205,10 @@
 				{/each}
 			</ul>
 
-			<div class="flex flex-col gap-2">
-				<label for="upgrade-promo" class="text-xs font-bold text-secondary">
-					Промокод (необязательно)
-				</label>
-				<input
-					id="upgrade-promo"
-					bind:value={promo}
-					autocomplete="off"
-					spellcheck="false"
-					placeholder="НОВЫЙГОД"
-					class="mono w-full rounded-input border border-subtle bg-elevated px-3 py-2 text-sm text-primary placeholder:font-sans placeholder:text-secondary"
-				/>
-				<p class="text-[11px] text-secondary">
-					Промокод применяется к оплате при оформлении заказа.
-				</p>
-			</div>
-
-			<p class="text-xs font-bold text-secondary">Способы оплаты: СБП / Мир / Белкарт-Мир / Крипта</p>
-
-			{#if orderNote}
-				<div class="rounded-input border border-gold/40 bg-gold/10 px-3 py-2">
-					<p class="text-xs leading-5 text-primary">{orderNote}</p>
-					<button
-						type="button"
-						onclick={confirmPaid}
-						class="mt-2 inline-flex items-center gap-1.5 rounded-btn bg-accent px-3 py-1.5 text-xs font-bold text-on-accent"
-					>
-						<BadgeCheck size={14} aria-hidden="true" />
-						Я оплатил — обновить комнату
-					</button>
-				</div>
-			{/if}
-			{#if orderError}
-				<p role="alert" class="rounded-input border border-accent/40 bg-accent/10 px-3 py-2 text-xs text-primary">
-					{orderError}
-				</p>
-			{/if}
+			<p class="text-xs font-bold text-secondary">Способы оплаты: СБП / QR / SberPay / T-Pay / карты МИР</p>
+			<p class="text-[11px] text-secondary">
+				Оформление — на публичной странице тарифов: там промокод, чек и согласие с условиями.
+			</p>
 		</div>
 	</div>
 </div>

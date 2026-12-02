@@ -3,12 +3,20 @@
 	<head>
 		<meta charset="utf-8" />
 		<!-- Default theme inline to avoid a flash before the store applies the saved one. -->
+		<link rel="icon" href="%sveltekit.assets%/mascot/wenyro-fox-32.png" type="image/png" sizes="32x32" />
 		<link rel="icon" href="%sveltekit.assets%/icon.svg" type="image/svg+xml" />
+		<link rel="apple-touch-icon" href="%sveltekit.assets%/mascot/wenyro-fox-touch.png" />
 		<link rel="manifest" href="%sveltekit.assets%/manifest.json" />
 		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 		<!-- Matches manifest.json theme_color (midnight_velvet base). -->
 		<meta name="theme-color" content="#04060A" />
 		<meta name="description" content="Wenyro — тайный Санта для команд, друзей и семей" />
+		<meta property="og:title" content="Wenyro — Тайный Санта для команд, друзей и семей" />
+		<meta property="og:description" content="Соберите компанию за минуту — жребий сам выберет, кто кому дарит. Пожелания и анонимный чат прилагаются." />
+		<meta property="og:image" content="https://wenyro.com/mascot/wenyro-fox.jpg" />
+		<meta property="og:url" content="https://wenyro.com/" />
+		<meta property="og:type" content="website" />
+		<meta name="twitter:card" content="summary_large_image" />
 		<script>
 			/* FOUC fix (Stage 13, carried from the Stage 12 known issue): apply
 			   the saved theme BEFORE first paint so a light-theme user never
