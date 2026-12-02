@@ -7,6 +7,9 @@ WORKDIR /app
 
 COPY pyproject.toml ./
 COPY app ./app
+# Migrations run at container start (CMD): schema lives here.
+COPY alembic ./alembic
+COPY alembic.ini ./
 
 RUN pip install --no-cache-dir .
 

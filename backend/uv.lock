@@ -1194,6 +1194,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "aiogram" },
+    { name = "alembic" },
     { name = "apscheduler" },
     { name = "asyncpg" },
     { name = "beautifulsoup4" },
@@ -1212,7 +1213,6 @@ dependencies = [
 
 [package.optional-dependencies]
 dev = [
-    { name = "alembic" },
     { name = "fakeredis" },
     { name = "pgserver" },
     { name = "pytest" },
@@ -1224,7 +1224,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "aiogram", specifier = ">=3.34.0" },
-    { name = "alembic", marker = "extra == 'dev'", specifier = ">=1.14" },
+    { name = "alembic", specifier = ">=1.14" },
     { name = "apscheduler", specifier = ">=3.11.3" },
     { name = "asyncpg", specifier = ">=0.30" },
     { name = "beautifulsoup4", specifier = ">=4.12" },
