@@ -145,7 +145,7 @@ async def test_public_suggest_200_server_built_urls(
     sent = json.loads(calls[0].read())
     assert sent["model"] == "deepseek-flash"
     assert sent["response_format"] == {"type": "json_object"}
-    assert sent["max_tokens"] == 900
+    assert sent["max_tokens"] == 3000
     assert len(sent["messages"]) == 2
     assert sent["messages"][0]["role"] == "system"
     assert "JSON" in sent["messages"][0]["content"]

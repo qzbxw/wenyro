@@ -98,10 +98,11 @@ ok "backend healthy: $(curl -fsS --max-time 5 "${HEALTH_URL}")"
 # checks) would be reachable from the internet despite `default deny`.
 # DOCKER-USER is the documented interception point; the conntrack match
 # keeps loopback (our health curl) working.
-if iptables -C DOCKER-USER -p tcp --dport 8000 -m conntrack --ctorigsrc '!' -s 127.0.0.0/8 -j DROP >/dev/null 2>&1; then
+if iptables -C DOCKER-USER -p tcp --dport 8000 -m conntrack ! --ctorigsrc 127.0.0.0/8 -j DROP >/dev/null 2>&1; then
     ok "DOCKER-USER already blocks external access to :8000"
 else
-    iptables -I DOCKER-USER -p tcp --dport 8000 -m conntrack --ctorigsrc '!' -s 127.0.0.0/8 -j DROP
+    # negation must precede --ctorigsrc (nf_tables iptables rejects '!' as a value)
+    iptables -I DOCKER-USER -p tcp --dport 8000 -m conntrack ! --ctorigsrc 127.0.0.0/8 -j DROP
     ok "DOCKER-USER now blocks external access to :8000 (loopback stays open)"
 fi
 # NOTE: an iptables rule does not survive a reboot by itself. For a

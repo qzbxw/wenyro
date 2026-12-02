@@ -24,8 +24,12 @@ from app.core.config import get_settings
 
 logger = logging.getLogger(__name__)
 
-MAX_TOKENS = 900
-REQUEST_TIMEOUT = httpx.Timeout(30.0)
+# v4.1-flash on OpenRouter is a reasoning model: it spends tokens on
+# hidden reasoning before the JSON answer, so 900 (the non-reasoning
+# deepseek-flash budget) returned content: null. Generous headroom.
+MAX_TOKENS = 3000
+# Reasoning adds latency; 30s was tight on the first live OpenRouter call.
+REQUEST_TIMEOUT = httpx.Timeout(60.0)
 # 25h TTL: a counter bumped at 23:59 UTC must not outlive its UTC day, and one
 # bumped right after midnight must still be alive at the next key date change.
 COUNTER_TTL_SECONDS = 90000
@@ -180,6 +184,31 @@ def _finalize(idea: dict) -> dict:
     }
 
 
+def _content_text(message: object) -> str | None:
+    """Extract the answer text from an OpenAI-compatible message.
+
+    OpenRouter may deliver content as a string, a list of typed parts
+    ([{"type": "text", "text": ...}]) or a {"text": ...} object; reasoning
+    models can return None when the token budget is spent on reasoning.
+    """
+    if not isinstance(message, dict):
+        return None
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = [
+            part["text"]
+            for part in content
+            if isinstance(part, dict) and isinstance(part.get("text"), str)
+        ]
+        if parts:
+            return "".join(parts)
+    if isinstance(content, dict) and isinstance(content.get("text"), str):
+        return content["text"]
+    return None
+
+
 async def generate_ideas(data: SuggestInput) -> list[dict]:
     """One DeepSeek round-trip -> 5 validated ideas with server-built URLs.
 
@@ -219,9 +248,10 @@ async def generate_ideas(data: SuggestInput) -> list[dict]:
         raise AiUnavailable
     try:
         payload = resp.json()
-        content = payload["choices"][0]["message"]["content"]
+        message = payload["choices"][0]["message"]
     except (ValueError, KeyError, IndexError, TypeError):
         _reject("deepseek envelope has no choices/message/content")
-    if not isinstance(content, str):
+    content = _content_text(message)
+    if content is None:
         _reject("deepseek content is not a string")
     return [_finalize(idea) for idea in _parse_ideas(content)]
